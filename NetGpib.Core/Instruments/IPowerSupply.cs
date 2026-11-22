@@ -12,6 +12,10 @@ public interface IPowerSupply : IInstrumentDriver
 
     Task<ElectricCurrent> MeasureCurrentAsync();
 
+    Task<ElectricPotential> GetVoltageSetpointAsync();
+
+    Task<ElectricCurrent> GetCurrentSetpointAsync();
+
     Task SetOutputEnabledAsync(bool enabled);
 
     Task<bool> GetOutputEnabledAsync();

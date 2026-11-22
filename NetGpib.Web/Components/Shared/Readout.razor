@@ -1,0 +1,24 @@
+@* Instrument-style display: annunciator line on top (mode / range / live indicator),
+   big fixed-width value with its unit below. Always dark, in either theme, like real
+   instrument glass. Dims when showing a held (not live) value. *@
+<div class="lcd @(Fault ? "is-fault" : "") @(Live || Value is null ? "" : "is-stale")">
+    <div class="lcd-top">
+        <span class="lcd-mode">@Mode</span>
+        <span class="lcd-live @(Live ? (Blip ? "blip-a" : "blip-b") : "")"
+              title="@(Live ? "Live - flashes on each new reading" : "Not reading")"></span>
+    </div>
+    <div class="lcd-main">
+        <span class="lcd-value">@(Value ?? Placeholder)</span>
+        <span class="lcd-unit">@Unit</span>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public string? Unit { get; set; }
+    [Parameter] public string? Mode { get; set; }
+    [Parameter] public bool Live { get; set; }
+    [Parameter] public bool Blip { get; set; }
+    [Parameter] public bool Fault { get; set; }
+    [Parameter] public string Placeholder { get; set; } = "-.-----";
+}

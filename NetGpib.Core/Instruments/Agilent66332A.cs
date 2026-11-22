@@ -24,6 +24,14 @@ public sealed class Agilent66332A : InstrumentDriverBase, IPowerSupply
     public async Task<ElectricCurrent> MeasureCurrentAsync() =>
         ElectricCurrent.FromAmperes(ParseDouble(await QueryAsync("MEAS:CURR?")));
 
+    // Programmed setpoints (not measurements) - lets the UI show what the supply is currently
+    // set to rather than assuming power-on defaults.
+    public async Task<ElectricPotential> GetVoltageSetpointAsync() =>
+        ElectricPotential.FromVolts(ParseDouble(await QueryAsync("VOLT?")));
+
+    public async Task<ElectricCurrent> GetCurrentSetpointAsync() =>
+        ElectricCurrent.FromAmperes(ParseDouble(await QueryAsync("CURR?")));
+
     public Task SetOutputEnabledAsync(bool enabled) =>
         SendCommandAsync(enabled ? "OUTPUT ON" : "OUTPUT OFF");
 

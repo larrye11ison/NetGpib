@@ -1,0 +1,178 @@
+@inherits InstrumentControlsBase
+@using System.Globalization
+@using UnitsNet
+
+@*
+  Unlike the pre-SCPI meters, the 66332A can tell us its state, so output on/off and the
+  programmed setpoints are queried from the instrument when the card loads.
+*@
+
+<div class="instrument-layout">
+    <div class="display-col">
+        <div class="lcd-stack">
+            <Readout Value="@_measuredVoltage" Unit="V" Mode="@($"VOLTAGE · SET {_setVoltageLabel ?? "?"}")" Live="@IsLive" Blip="@_blip" Placeholder="--.---" />
+            <Readout Value="@_measuredCurrent" Unit="A" Mode="@($"CURRENT · LIM {_setCurrentLabel ?? "?"}")" Live="@IsLive" Blip="@_blip" Placeholder="-.----" />
+        </div>
+        <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive">
+            @(IsLive ? "Stop readback" : "Run readback")
+        </button>
+        @if (_readError is not null)
+        {
+            <p class="inline-error">@_readError</p>
+        }
+    </div>
+
+    <div class="controls-col">
+        <div class="control-row">
+            <span class="control-label">Output</span>
+            @if (_output is { } on)
+            {
+                <button type="button" class="output-toggle @(on ? "is-on" : "")" disabled="@Busy" @onclick="ToggleOutputAsync"
+                        aria-pressed="@(on ? "true" : "false")">
+                    <span class="output-led"></span>
+                    @(on ? "ON" : "OFF")
+                </button>
+            }
+            else
+            {
+                <button type="button" class="btn" disabled="@Busy" @onclick="RefreshStateAsync">State unknown - retry</button>
+            }
+        </div>
+
+        <form class="setpoint-form" @onsubmit="ApplySetpointsAsync">
+            <label class="field">
+                <span class="field-label">Voltage</span>
+                <span class="input-unit">
+                    <input type="text" inputmode="decimal" @bind="_voltageInput" @bind:event="oninput" />
+                    <span>V</span>
+                </span>
+            </label>
+            <label class="field">
+                <span class="field-label">Current limit</span>
+                <span class="input-unit">
+                    <input type="text" inputmode="decimal" @bind="_currentInput" @bind:event="oninput" />
+                    <span>A</span>
+                </span>
+            </label>
+            <button type="submit" class="btn btn-primary" disabled="@Busy">Apply</button>
+        </form>
+
+        @if (CommandError is not null)
+        {
+            <p class="inline-error">@CommandError</p>
+        }
+    </div>
+</div>
+
+<details class="advanced">
+    <summary>More settings</summary>
+    <div class="advanced-body">
+        @BusTools
+    </div>
+</details>
+
+@code {
+    [Parameter, EditorRequired] public Agilent66332A Driver { get; set; } = default!;
+
+    private bool? _output;
+    private string? _voltageInput;
+    private string? _currentInput;
+    private string? _setVoltageLabel;
+    private string? _setCurrentLabel;
+
+    private string? _measuredVoltage;
+    private string? _measuredCurrent;
+    private string? _readError;
+    private bool _blip;
+
+    protected override Task OnInitializedAsync() => RefreshStateAsync();
+
+    private Task RefreshStateAsync() => RunCommandAsync(async () =>
+    {
+        var output = await Driver.GetOutputEnabledAsync();
+        var voltage = await Driver.GetVoltageSetpointAsync();
+        var current = await Driver.GetCurrentSetpointAsync();
+
+        _output = output;
+        _voltageInput = FormatVolts(voltage.Volts);
+        _currentInput = FormatAmps(current.Amperes);
+        _setVoltageLabel = _voltageInput;
+        _setCurrentLabel = _currentInput;
+    });
+
+    private Task ToggleOutputAsync()
+    {
+        var target = _output != true;
+        return RunCommandAsync(() => Driver.SetOutputEnabledAsync(target), () => _output = target);
+    }
+
+    private Task ApplySetpointsAsync()
+    {
+        if (!TryParse(_voltageInput, out var volts) || !TryParse(_currentInput, out var amps))
+        {
+            CommandError = "Enter numeric voltage and current values.";
+            return Task.CompletedTask;
+        }
+
+        return RunCommandAsync(async () =>
+        {
+            await Driver.SetVoltageAsync(ElectricPotential.FromVolts(volts));
+            await Driver.SetCurrentAsync(ElectricCurrent.FromAmperes(amps));
+        }, () =>
+        {
+            _setVoltageLabel = FormatVolts(volts);
+            _setCurrentLabel = FormatAmps(amps);
+        });
+    }
+
+    private void ToggleLive()
+    {
+        if (Reader.IsRunning)
+        {
+            StopLive();
+            return;
+        }
+
+        _readError = null;
+        Live.SetRunning(true);
+        Reader.Start(async ct =>
+        {
+            double volts, amps;
+            try
+            {
+                volts = (await Driver.MeasureVoltageAsync()).Volts;
+                amps = (await Driver.MeasureCurrentAsync()).Amperes;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                await InvokeAsync(() =>
+                {
+                    _readError = $"Readback failed: {ex.Message}";
+                    StateHasChanged();
+                });
+                await Task.Delay(250, ct);
+                return;
+            }
+
+            if (ct.IsCancellationRequested)
+                return;
+
+            await InvokeAsync(() =>
+            {
+                _measuredVoltage = volts.ToString("F3", CultureInfo.InvariantCulture);
+                _measuredCurrent = amps.ToString("F4", CultureInfo.InvariantCulture);
+                _readError = null;
+                _blip = !_blip;
+                Live.Publish($"{_measuredVoltage} V · {_measuredCurrent} A");
+                StateHasChanged();
+            });
+        });
+    }
+
+    private static bool TryParse(string? text, out double value) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && value >= 0;
+
+    private static string FormatVolts(double v) => v.ToString("0.000", CultureInfo.InvariantCulture);
+
+    private static string FormatAmps(double a) => a.ToString("0.0000", CultureInfo.InvariantCulture);
+}

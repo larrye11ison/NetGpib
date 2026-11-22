@@ -5,49 +5,63 @@
 @inject BenchLayoutStore LayoutStore
 @rendermode InteractiveServer
 
-<PageTitle>NetGpib Bench</PageTitle>
+<PageTitle>Bench · NetGpib</PageTitle>
 
-<h1>Bench</h1>
+<div class="page-head">
+    <div class="page-title">
+        <h1>Bench</h1>
+        @if (_results is not null)
+        {
+            <span class="muted">@_results.Count @(_results.Count == 1 ? "instrument" : "instruments") on the bus</span>
+        }
+    </div>
 
-<p>
-    <button class="btn-scan" @onclick="ScanAsync" disabled="@_scanning">
-        @(_scanning ? "Scanning..." : "Scan Bus")
-    </button>
-    @if (_scanError is not null)
-    {
-        <span class="scan-error">@_scanError</span>
-    }
-</p>
+    <div class="toolbar">
+        <button type="button" class="btn btn-primary" @onclick="ScanAsync" disabled="@_scanning">
+            @(_scanning ? "Scanning…" : "Rescan bus")
+        </button>
 
-<p class="layout-toolbar">
-    <input type="text" @bind="_newLayoutName" placeholder="Layout name" />
-    <button @onclick="SaveNamedLayoutAsync">Save as...</button>
-    @if (_layoutNames.Count > 0)
-    {
-        <select @bind="_selectedLayoutName">
-            @foreach (var name in _layoutNames)
+        <div class="toolbar-group" role="group" aria-label="Layouts">
+            @if (_layoutNames.Count > 0)
             {
-                <option value="@name">@name</option>
+                @* Selecting a saved layout loads it straight away. The placeholder option is what
+                   keeps the dropdown honest once the bench is changed after a load. *@
+                <select @bind="_selectedLayoutName" @bind:after="LoadNamedLayoutAsync" aria-label="Saved layouts">
+                    <option value="">Saved layouts…</option>
+                    @foreach (var name in _layoutNames)
+                    {
+                        <option value="@name">@name</option>
+                    }
+                </select>
             }
-        </select>
-        <button @onclick="LoadNamedLayoutAsync">Load</button>
-    }
-    <button @onclick="ResetToDefaultOrderAsync">Reset to default order</button>
-</p>
+            <form class="input-group" @onsubmit="SaveNamedLayoutAsync">
+                <input type="text" @bind="_newLayoutName" @bind:event="oninput" placeholder="Layout name" aria-label="New layout name" />
+                <button type="submit" class="btn" disabled="@string.IsNullOrWhiteSpace(_newLayoutName)">Save</button>
+            </form>
+            <button type="button" class="btn btn-ghost" @onclick="ResetToDefaultOrderAsync" title="Sort by address and expand everything">Reset order</button>
+        </div>
+    </div>
+</div>
 
-@if (_results is not null)
+@if (_scanError is not null)
 {
-    if (_results.Count == 0)
-    {
-        <p>No listeners found on the bus.</p>
-    }
-    else
-    {
-        <div class="bench-stack">
+    <p class="banner banner-error">@_scanError</p>
+}
+
+@if (_results is null)
+{
+    <div class="empty-state">@(_scanning ? "Scanning the GPIB bus…" : "No scan yet.")</div>
+}
+else if (_results.Count == 0)
+{
+    <div class="empty-state">No listeners found on the bus. Check cabling and instrument addresses, then rescan.</div>
+}
+else
+{
+        <div class="bench-grid">
             @foreach (var address in VisibleOrder)
             {
                 <div class="bench-card-wrapper @(_draggedAddress == address ? "dragging" : "") @(IsDragOverTarget(address) ? "drag-over" : "")"
-                     draggable="true"
                      @key="address"
                      @ondragstart="() => OnDragStart(address)"
                      @ondragend="OnDragEnd"
@@ -61,7 +75,6 @@
                 </div>
             }
         </div>
-    }
 }
 
 @code {

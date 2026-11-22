@@ -1,6 +1,19 @@
 ﻿@inherits LayoutComponentBase
 
-@Body
+<div class="app-shell">
+    <header class="app-bar">
+        <a class="brand" href="">
+            <span class="brand-mark" aria-hidden="true"></span>
+            NetGpib
+        </a>
+        <nav class="app-nav">
+            <NavLink href="" Match="NavLinkMatch.All">Bench</NavLink>
+        </nav>
+    </header>
+    <main class="app-main">
+        @Body
+    </main>
+</div>
 
 <div id="blazor-error-ui" data-nosnippet>
     An unhandled error has occurred.

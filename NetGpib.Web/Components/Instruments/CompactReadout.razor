@@ -1,0 +1,22 @@
+@implements IDisposable
+
+@if (State.Text is not null || State.Running)
+{
+    <span class="compact-readout @(State.Fault ? "is-fault" : "")">
+        <span>@(State.Text ?? "-")</span>
+        @if (State.Running)
+        {
+            <span class="lcd-live @(State.Blip ? "blip-a" : "blip-b")"></span>
+        }
+    </span>
+}
+
+@code {
+    [Parameter, EditorRequired] public LiveReading State { get; set; } = default!;
+
+    protected override void OnInitialized() => State.Changed += OnChanged;
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => State.Changed -= OnChanged;
+}

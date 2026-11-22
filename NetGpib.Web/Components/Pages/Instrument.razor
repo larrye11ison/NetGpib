@@ -1,14 +1,15 @@
 @page "/instrument/{Address:int}"
-@using NetGpib.Web.Components.Instruments
 @rendermode InteractiveServer
 
-<PageTitle>Instrument @Address</PageTitle>
+<PageTitle>GPIB @Address · NetGpib</PageTitle>
 
-<p><a href="/">&larr; Back to Bench</a></p>
+<div class="page-head">
+    <a class="back-link" href="">← Bench</a>
+</div>
 
-<h1>Address @Address</h1>
-
-<InstrumentPanel Address="@Address" Collapsed="false" AllowCollapse="false" />
+<div class="single-instrument">
+    <InstrumentPanel Address="@Address" Collapsed="false" AllowCollapse="false" />
+</div>
 
 @code {
     [Parameter] public int Address { get; set; }

@@ -1,0 +1,24 @@
+@typeparam TValue
+
+@* Row of mutually-exclusive buttons that apply on click - replaces the old
+   "dropdown + Set button" pattern. Nothing is highlighted until a value is known. *@
+<div class="segmented" role="radiogroup" aria-label="@AriaLabel">
+    @foreach (var option in Options)
+    {
+        var selected = Selected(option);
+        <button type="button" role="radio"
+                aria-checked="@(selected ? "true" : "false")"
+                class="seg @(selected ? "is-selected" : "")"
+                disabled="@Disabled"
+                @onclick="() => OnSelect.InvokeAsync(option)">@Label(option)</button>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IEnumerable<TValue> Options { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<TValue, string> Label { get; set; } = default!;
+    [Parameter] public Func<TValue, bool> Selected { get; set; } = _ => false;
+    [Parameter] public EventCallback<TValue> OnSelect { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+}

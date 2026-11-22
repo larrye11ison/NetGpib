@@ -1,0 +1,178 @@
+@inherits MeterControlsBase
+
+@*
+  UI state here is "last commanded this session", not read back from the meter: a setting
+  is only highlighted once it has been sent successfully. Until then nothing is selected,
+  rather than pretending the meter is in some power-on default it may not be in.
+*@
+
+<div class="instrument-layout">
+    <div class="display-col">
+        <Readout Value="@Reading" Unit="@Unit" Mode="@Annunciator" Live="@IsLive" Blip="@Blip" Fault="@Overload" />
+        <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive">
+            @(IsLive ? "Stop" : "Run")
+        </button>
+        @if (ReadError is not null)
+        {
+            <p class="inline-error">@ReadError</p>
+        }
+    </div>
+
+    <div class="controls-col">
+        <div class="control-row">
+            <span class="control-label">Function</span>
+            <Segmented TValue="Hp3478aFunction" Options="Functions" Label="FunctionLabel"
+                       Selected="f => f == _function" OnSelect="SetFunctionAsync"
+                       Disabled="Busy" AriaLabel="Function" />
+        </div>
+        <div class="control-row">
+            <span class="control-label">Range</span>
+            @if (_function is { } fn)
+            {
+                <Segmented TValue="Hp3478aRangeOption" Options="Hp3478aRanges.For(fn)" Label="r => r.Label"
+                           Selected="r => _range is { } cur && cur.RangeCode == r.RangeCode" OnSelect="SetRangeAsync"
+                           Disabled="Busy" AriaLabel="Range" />
+            }
+            else
+            {
+                <span class="hint">Pick a function first</span>
+            }
+        </div>
+        <div class="control-row">
+            <span class="control-label">Digits</span>
+            <Segmented TValue="Hp3478aDigits" Options="DigitOptions" Label="DigitsLabel"
+                       Selected="d => d == _digits" OnSelect="SetDigitsAsync"
+                       Disabled="Busy" AriaLabel="Display digits" />
+        </div>
+        @if (CommandError is not null)
+        {
+            <p class="inline-error">@CommandError</p>
+        }
+    </div>
+</div>
+
+<details class="advanced">
+    <summary>More settings</summary>
+    <div class="advanced-body">
+        <div class="field-grid">
+            <label class="field">
+                <span class="field-label">Trigger</span>
+                <select value="@(_trigger?.ToString() ?? "")" @onchange="OnTriggerChangedAsync" disabled="@Busy">
+                    @if (_trigger is null)
+                    {
+                        <option value="">Not set this session</option>
+                    }
+                    @foreach (var t in Enum.GetValues<Hp3478aTrigger>())
+                    {
+                        <option value="@t">@TriggerLabel(t)</option>
+                    }
+                </select>
+            </label>
+            <label class="field field-check">
+                <input type="checkbox" checked="@_autozero" @onchange="OnAutozeroChangedAsync" disabled="@Busy" />
+                <span>Autozero</span>
+            </label>
+            <form class="field field-wide" @onsubmit="ShowTextAsync">
+                <span class="field-label">Front-panel message</span>
+                <div class="input-group">
+                    <input type="text" @bind="_displayText" @bind:event="oninput" maxlength="12" placeholder="Up to 12 characters" />
+                    <button type="submit" class="btn" disabled="@Busy">Show</button>
+                    <button type="button" class="btn" disabled="@Busy" @onclick="NormalDisplayAsync">Normal</button>
+                </div>
+            </form>
+        </div>
+        @BusTools
+    </div>
+</details>
+
+@code {
+    [Parameter, EditorRequired] public Hp3478A Driver { get; set; } = default!;
+
+    private static readonly Hp3478aFunction[] Functions = Enum.GetValues<Hp3478aFunction>();
+    private static readonly Hp3478aDigits[] DigitOptions = Enum.GetValues<Hp3478aDigits>();
+
+    private Hp3478aFunction? _function;
+    private Hp3478aRangeOption? _range;
+    private Hp3478aDigits? _digits;
+    private Hp3478aTrigger? _trigger;
+    private bool _autozero = true; // power-on default
+    private string? _displayText;
+
+    protected override IMultimeter Meter => Driver;
+
+    // Power-on default is 5.5 digits (6 positions) when not yet set this session.
+    protected override int SignificantDigits => (int)(_digits ?? Hp3478aDigits.FiveAndHalf) + 1;
+
+    protected override string Unit => _function switch
+    {
+        Hp3478aFunction.DcVoltage or Hp3478aFunction.AcVoltage => "V",
+        Hp3478aFunction.DcCurrent or Hp3478aFunction.AcCurrent => "A",
+        null => "",
+        _ => "Ω",
+    };
+
+    private string Annunciator => _function is { } f
+        ? FunctionLabel(f) + (_range is { } r ? " · " + (r.RangeCode is null ? "AUTO" : r.Label) : "")
+        : "FUNCTION NOT SET";
+
+    private static string FunctionLabel(Hp3478aFunction f) => f switch
+    {
+        Hp3478aFunction.DcVoltage => "DC V",
+        Hp3478aFunction.AcVoltage => "AC V",
+        Hp3478aFunction.Resistance2Wire => "Ω 2W",
+        Hp3478aFunction.Resistance4Wire => "Ω 4W",
+        Hp3478aFunction.DcCurrent => "DC A",
+        Hp3478aFunction.AcCurrent => "AC A",
+        Hp3478aFunction.ExtendedOhms => "Ω Ext",
+        _ => f.ToString(),
+    };
+
+    private static string DigitsLabel(Hp3478aDigits d) => d switch
+    {
+        Hp3478aDigits.ThreeAndHalf => "3½",
+        Hp3478aDigits.FourAndHalf => "4½",
+        Hp3478aDigits.FiveAndHalf => "5½",
+        _ => d.ToString(),
+    };
+
+    private static string TriggerLabel(Hp3478aTrigger t) => t switch
+    {
+        Hp3478aTrigger.Internal => "Internal (free run)",
+        Hp3478aTrigger.External => "External",
+        Hp3478aTrigger.Single => "Single",
+        Hp3478aTrigger.Hold => "Hold",
+        Hp3478aTrigger.Fast => "Fast",
+        _ => t.ToString(),
+    };
+
+    // The driver re-engages autorange with every function change, so mirror that here.
+    private Task SetFunctionAsync(Hp3478aFunction function) =>
+        RunCommandAsync(() => Driver.SetFunctionAsync(function), () =>
+        {
+            _function = function;
+            _range = Hp3478aRanges.For(function)[0];
+        });
+
+    private Task SetRangeAsync(Hp3478aRangeOption range) =>
+        RunCommandAsync(() => Driver.SetRangeAsync(range.RangeCode), () => _range = range);
+
+    private Task SetDigitsAsync(Hp3478aDigits digits) =>
+        RunCommandAsync(() => Driver.SetDigitsAsync(digits), () => _digits = digits);
+
+    private Task OnTriggerChangedAsync(ChangeEventArgs e)
+    {
+        if (!Enum.TryParse<Hp3478aTrigger>(e.Value as string, out var trigger))
+            return Task.CompletedTask;
+        return RunCommandAsync(() => Driver.SetTriggerAsync(trigger), () => _trigger = trigger);
+    }
+
+    private Task OnAutozeroChangedAsync(ChangeEventArgs e)
+    {
+        var enabled = e.Value is true;
+        return RunCommandAsync(() => Driver.SetAutozeroAsync(enabled), () => _autozero = enabled);
+    }
+
+    private Task ShowTextAsync() => RunCommandAsync(() => Driver.SetDisplayTextAsync(_displayText));
+
+    private Task NormalDisplayAsync() => RunCommandAsync(() => Driver.SetDisplayTextAsync(null));
+}

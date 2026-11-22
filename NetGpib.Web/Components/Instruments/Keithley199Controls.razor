@@ -1,0 +1,244 @@
+@inherits MeterControlsBase
+
+@* Same "last commanded this session" model as the HP 3478A surface. *@
+
+<div class="instrument-layout">
+    <div class="display-col">
+        <Readout Value="@Reading" Unit="@Unit" Mode="@Annunciator" Live="@IsLive" Blip="@Blip" Fault="@Overload" />
+        <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive">
+            @(IsLive ? "Stop" : "Run")
+        </button>
+        @if (ReadError is not null)
+        {
+            <p class="inline-error">@ReadError</p>
+        }
+    </div>
+
+    <div class="controls-col">
+        <div class="control-row">
+            <span class="control-label">Function</span>
+            <Segmented TValue="Keithley199Function" Options="Functions" Label="FunctionLabel"
+                       Selected="f => f == _function" OnSelect="SetFunctionAsync"
+                       Disabled="Busy" AriaLabel="Function" />
+        </div>
+        <div class="control-row">
+            <span class="control-label">Range</span>
+            @if (_function is { } fn)
+            {
+                <Segmented TValue="Keithley199RangeOption" Options="Keithley199Ranges.For(fn)" Label="r => r.Label"
+                           Selected="r => r.RangeCode == _rangeCode" OnSelect="SetRangeAsync"
+                           Disabled="Busy" AriaLabel="Range" />
+            }
+            else
+            {
+                <span class="hint">Pick a function first</span>
+            }
+        </div>
+        <div class="control-row">
+            <span class="control-label">Digits</span>
+            <Segmented TValue="Keithley199Rate" Options="Rates" Label="RateLabel"
+                       Selected="r => r == _rate" OnSelect="SetRateAsync"
+                       Disabled="Busy" AriaLabel="Resolution" />
+        </div>
+        <div class="control-row">
+            <span class="control-label" title="Model 1992 scanner card">Scanner</span>
+            <div class="scanner">
+                <Segmented TValue="int" Options="Channels" Label="c => c.ToString()"
+                           Selected="c => c == _closedChannel" OnSelect="CloseChannelAsync"
+                           Disabled="Busy" AriaLabel="Scanner channel" />
+                <button type="button" class="btn btn-sm" disabled="@Busy" @onclick="OpenAllChannelsAsync">Open all</button>
+                <span class="hint">@(_closedChannel is { } ch ? $"CH {ch} closed" : _scannerKnown ? "All open" : "")</span>
+            </div>
+        </div>
+        @if (CommandError is not null)
+        {
+            <p class="inline-error">@CommandError</p>
+        }
+    </div>
+</div>
+
+<details class="advanced">
+    <summary>More settings</summary>
+    <div class="advanced-body">
+        <div class="field-grid">
+            <label class="field">
+                <span class="field-label">Trigger</span>
+                <select value="@(_trigger?.ToString() ?? "")" @onchange="OnTriggerChangedAsync" disabled="@Busy">
+                    @if (_trigger is null)
+                    {
+                        <option value="">Not set this session</option>
+                    }
+                    @foreach (var t in Enum.GetValues<Keithley199Trigger>())
+                    {
+                        <option value="@t">@TriggerLabel(t)</option>
+                    }
+                </select>
+            </label>
+            <div class="field">
+                <span class="field-label">Manual trigger</span>
+                <button type="button" class="btn" disabled="@Busy" @onclick="TriggerAsync" title="Needed for the &quot;on X&quot; trigger modes">Send X</button>
+            </div>
+            <div class="field">
+                <span class="field-label">Filter</span>
+                <Segmented TValue="Keithley199Filter" Options="Filters" Label="FilterLabel"
+                           Selected="f => f == _filter" OnSelect="SetFilterAsync"
+                           Disabled="Busy" AriaLabel="Filter" />
+            </div>
+            <label class="field field-check">
+                <input type="checkbox" checked="@_zero" @onchange="OnZeroChangedAsync" disabled="@Busy" />
+                <span>Zero</span>
+            </label>
+            <label class="field field-check">
+                <input type="checkbox" checked="@_prefix" @onchange="OnPrefixChangedAsync" disabled="@Busy" />
+                <span>Reading prefix (G0)</span>
+            </label>
+        </div>
+        @BusTools
+    </div>
+</details>
+
+@code {
+    [Parameter, EditorRequired] public Keithley199 Driver { get; set; } = default!;
+
+    private static readonly Keithley199Function[] Functions = Enum.GetValues<Keithley199Function>();
+    private static readonly Keithley199Rate[] Rates = Enum.GetValues<Keithley199Rate>();
+    private static readonly Keithley199Filter[] Filters = Enum.GetValues<Keithley199Filter>();
+    private static readonly int[] Channels = Enumerable.Range(1, 8).ToArray();
+
+    private Keithley199Function? _function;
+    private int? _rangeCode;
+    private Keithley199Rate? _rate;
+    private Keithley199Trigger? _trigger;
+    private Keithley199Filter? _filter;
+    private bool _zero;
+    private bool _prefix;
+
+    // Tracks what we last commanded - the instrument doesn't give a reliable way to read
+    // back the closed channel, so this is "last known good", not a live status readout.
+    private int? _closedChannel;
+    private bool _scannerKnown;
+
+    protected override IMultimeter Meter => Driver;
+
+    protected override int SignificantDigits => _rate == Keithley199Rate.FourAndHalfDigitFast ? 5 : 6;
+
+    protected override string Unit => _function switch
+    {
+        Keithley199Function.DcVoltage or Keithley199Function.AcVoltage => "V",
+        Keithley199Function.DcCurrent or Keithley199Function.AcCurrent => "A",
+        Keithley199Function.Resistance => "Ω",
+        Keithley199Function.AcVoltageDb or Keithley199Function.AcCurrentDb => "dB",
+        _ => "",
+    };
+
+    private string Annunciator
+    {
+        get
+        {
+            if (_function is not { } f)
+                return "FUNCTION NOT SET";
+
+            var text = FunctionLabel(f);
+            if (_rangeCode is { } code)
+            {
+                var label = Keithley199Ranges.For(f).FirstOrDefault(r => r.RangeCode == code).Label;
+                text += " · " + (code == 0 ? "AUTO" : label);
+            }
+            if (_closedChannel is { } ch)
+                text += $" · CH{ch}";
+            return text;
+        }
+    }
+
+    private static string FunctionLabel(Keithley199Function f) => f switch
+    {
+        Keithley199Function.DcVoltage => "DC V",
+        Keithley199Function.AcVoltage => "AC V",
+        Keithley199Function.Resistance => "Ω",
+        Keithley199Function.DcCurrent => "DC A",
+        Keithley199Function.AcCurrent => "AC A",
+        Keithley199Function.AcVoltageDb => "AC V dB",
+        Keithley199Function.AcCurrentDb => "AC A dB",
+        _ => f.ToString(),
+    };
+
+    private static string RateLabel(Keithley199Rate r) => r switch
+    {
+        Keithley199Rate.FourAndHalfDigitFast => "4½ fast",
+        Keithley199Rate.FiveAndHalfDigitLineCycle => "5½",
+        _ => r.ToString(),
+    };
+
+    private static string FilterLabel(Keithley199Filter f) => f switch
+    {
+        Keithley199Filter.Off => "Off",
+        Keithley199Filter.Internal => "Internal",
+        Keithley199Filter.FrontPanel => "Front panel",
+        _ => f.ToString(),
+    };
+
+    private static string TriggerLabel(Keithley199Trigger t) => t switch
+    {
+        Keithley199Trigger.ContinuousOnTalk => "Continuous on talk",
+        Keithley199Trigger.OneShotOnTalk => "One-shot on talk",
+        Keithley199Trigger.ContinuousOnGet => "Continuous on GET",
+        Keithley199Trigger.OneShotOnGet => "One-shot on GET",
+        Keithley199Trigger.ContinuousOnX => "Continuous on X",
+        Keithley199Trigger.OneShotOnX => "One-shot on X",
+        Keithley199Trigger.ContinuousOnExternal => "Continuous on external",
+        Keithley199Trigger.OneShotOnExternal => "One-shot on external",
+        _ => t.ToString(),
+    };
+
+    // The driver re-engages autorange (R0) with every function change, so mirror that here.
+    private Task SetFunctionAsync(Keithley199Function function) =>
+        RunCommandAsync(() => Driver.SetFunctionAsync(function), () =>
+        {
+            _function = function;
+            _rangeCode = 0;
+        });
+
+    private Task SetRangeAsync(Keithley199RangeOption range) =>
+        RunCommandAsync(() => Driver.SetRangeAsync(range.RangeCode), () => _rangeCode = range.RangeCode);
+
+    private Task SetRateAsync(Keithley199Rate rate) =>
+        RunCommandAsync(() => Driver.SetRateAsync(rate), () => _rate = rate);
+
+    private Task SetFilterAsync(Keithley199Filter filter) =>
+        RunCommandAsync(() => Driver.SetFilterAsync(filter), () => _filter = filter);
+
+    private Task CloseChannelAsync(int channel) =>
+        RunCommandAsync(() => Driver.CloseChannelAsync(channel), () =>
+        {
+            _closedChannel = channel;
+            _scannerKnown = true;
+        });
+
+    private Task OpenAllChannelsAsync() =>
+        RunCommandAsync(() => Driver.OpenAllChannelsAsync(), () =>
+        {
+            _closedChannel = null;
+            _scannerKnown = true;
+        });
+
+    private Task TriggerAsync() => RunCommandAsync(() => Driver.TriggerReadingAsync());
+
+    private Task OnTriggerChangedAsync(ChangeEventArgs e)
+    {
+        if (!Enum.TryParse<Keithley199Trigger>(e.Value as string, out var trigger))
+            return Task.CompletedTask;
+        return RunCommandAsync(() => Driver.SetTriggerAsync(trigger), () => _trigger = trigger);
+    }
+
+    private Task OnZeroChangedAsync(ChangeEventArgs e)
+    {
+        var enabled = e.Value is true;
+        return RunCommandAsync(() => Driver.SetZeroAsync(enabled), () => _zero = enabled);
+    }
+
+    private Task OnPrefixChangedAsync(ChangeEventArgs e)
+    {
+        var enabled = e.Value is true;
+        return RunCommandAsync(() => Driver.SetDataFormatAsync(enabled), () => _prefix = enabled);
+    }
+}
