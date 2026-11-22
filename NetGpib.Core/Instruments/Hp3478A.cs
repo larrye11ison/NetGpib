@@ -1,0 +1,155 @@
+using System.Globalization;
+using NetGpib.Core.Gpib;
+
+namespace NetGpib.Core.Instruments;
+
+// Command set verified against the HP 3478A Quick Reference Card
+// (http://www.mh-aerotools.de/hp/documents/HP 3478A - Quick-Reference.pdf), cross-checked
+// against two independent open-source drivers (PatrickBaus/pyAsyncHP3478A, tymmothy/pyHP3478A).
+// Pre-SCPI: single-letter function codes, no *IDN? support. Defaults to internal-trigger
+// free-run, so a plain read without writing anything returns the current measurement.
+public enum Hp3478aFunction
+{
+    DcVoltage = 1,
+    AcVoltage = 2,
+    Resistance2Wire = 3,
+    Resistance4Wire = 4,
+    DcCurrent = 5,
+    AcCurrent = 6,
+    ExtendedOhms = 7,
+}
+
+public enum Hp3478aTrigger
+{
+    Internal = 1,
+    External = 2,
+    Single = 3,
+    Hold = 4,
+    Fast = 5,
+}
+
+public enum Hp3478aDigits
+{
+    ThreeAndHalf = 3,
+    FourAndHalf = 4,
+    FiveAndHalf = 5,
+}
+
+// A selectable range for a given function. RangeCode is the literal signed code sent as
+// "R<code>" (e.g. -2 for 30 mV); null means autorange ("RA").
+public readonly record struct Hp3478aRangeOption(int? RangeCode, string Label);
+
+public static class Hp3478aRanges
+{
+    private static readonly Hp3478aRangeOption Auto = new(null, "Auto");
+
+    // Valid (function, range) combinations per the Quick Reference Card's range table.
+    // Combinations not listed there are invalid on real hardware and intentionally omitted.
+    public static IReadOnlyList<Hp3478aRangeOption> For(Hp3478aFunction function) => function switch
+    {
+        Hp3478aFunction.DcVoltage =>
+        [
+            Auto,
+            new Hp3478aRangeOption(-2, "30 mV"),
+            new Hp3478aRangeOption(-1, "300 mV"),
+            new Hp3478aRangeOption(0, "3 V"),
+            new Hp3478aRangeOption(1, "30 V"),
+            new Hp3478aRangeOption(2, "300 V"),
+        ],
+        Hp3478aFunction.AcVoltage =>
+        [
+            Auto,
+            new Hp3478aRangeOption(-1, "300 mV"),
+            new Hp3478aRangeOption(0, "3 V"),
+            new Hp3478aRangeOption(1, "30 V"),
+            new Hp3478aRangeOption(2, "300 V"),
+        ],
+        Hp3478aFunction.Resistance2Wire or Hp3478aFunction.Resistance4Wire =>
+        [
+            Auto,
+            new Hp3478aRangeOption(1, "30 Ω"),
+            new Hp3478aRangeOption(2, "300 Ω"),
+            new Hp3478aRangeOption(3, "3 kΩ"),
+            new Hp3478aRangeOption(4, "30 kΩ"),
+            new Hp3478aRangeOption(5, "300 kΩ"),
+            new Hp3478aRangeOption(6, "3 MΩ"),
+            new Hp3478aRangeOption(7, "30 MΩ"),
+        ],
+        Hp3478aFunction.DcCurrent =>
+        [
+            Auto,
+            new Hp3478aRangeOption(-1, "300 mA"),
+            new Hp3478aRangeOption(0, "3 A"),
+        ],
+        Hp3478aFunction.AcCurrent =>
+        [
+            Auto,
+            new Hp3478aRangeOption(-1, "300 mA"),
+            new Hp3478aRangeOption(0, "3 A"),
+        ],
+        // Extended Ohms has no manually-selectable range in the reference table.
+        Hp3478aFunction.ExtendedOhms => [Auto],
+        _ => [Auto],
+    };
+}
+
+public sealed class Hp3478A : InstrumentDriverBase, IMultimeter
+{
+    public Hp3478A(GpibTransport transport, int address) : base(transport, address)
+    {
+    }
+
+    // Function and Range are independent settings on this instrument too - switching function
+    // does not reset range back to Auto, which can silently leave a bad range selected for
+    // the new function (confirmed as a real issue on the Keithley 199; applying the same safe
+    // default here). Always re-engage Auto range alongside the function change; a manual
+    // range can still be dialed in afterward.
+    public Task SetFunctionAsync(Hp3478aFunction function) =>
+        SendCommandAsync($"F{(int)function}RA");
+
+    // null => autorange ("RA"); otherwise the literal signed range code (e.g. -2, 0, 7) for
+    // the currently selected function - see Hp3478aRanges.For().
+    public Task SetRangeAsync(int? rangeCode) =>
+        SendCommandAsync(rangeCode is null ? "RA" : $"R{rangeCode.Value}");
+
+    public Task SetTriggerAsync(Hp3478aTrigger trigger) =>
+        SendCommandAsync($"T{(int)trigger}");
+
+    public Task SetDigitsAsync(Hp3478aDigits digits) =>
+        SendCommandAsync($"N{(int)digits}");
+
+    public Task SetAutozeroAsync(bool enabled) =>
+        SendCommandAsync(enabled ? "Z1" : "Z0");
+
+    // Normal display (measurement readout) when text is null/empty; otherwise shows a custom
+    // message on the front-panel LCD (D2<text>). The message MUST be terminated with a control
+    // character (manual, page 12) - the GPIB-level EOI on write is not sufficient on its own;
+    // omitting this leaves the parser waiting for the terminator and stuck ignoring every
+    // subsequent command until a Device Clear is issued.
+    public Task SetDisplayTextAsync(string? text) =>
+        SendCommandAsync(string.IsNullOrEmpty(text) ? "D1" : $"D2{text}\n");
+
+    // IMultimeter's generic function enum maps onto the subset of Hp3478aFunction that applies.
+    public Task SetFunctionAsync(MultimeterFunction function) => SetFunctionAsync(function switch
+    {
+        MultimeterFunction.DcVoltage => Hp3478aFunction.DcVoltage,
+        MultimeterFunction.AcVoltage => Hp3478aFunction.AcVoltage,
+        MultimeterFunction.Resistance => Hp3478aFunction.Resistance2Wire,
+        MultimeterFunction.DcCurrent => Hp3478aFunction.DcCurrent,
+        MultimeterFunction.AcCurrent => Hp3478aFunction.AcCurrent,
+        _ => throw new NotSupportedException($"HP 3478A does not support {function}"),
+    });
+
+    // The 3478A's documented overload sentinel for whatever function/range is active.
+    private const string OverloadSentinel = "+9.99999E+9";
+
+    public async Task<double> MeasureAsync()
+    {
+        var raw = await Transport.ReadAsync(Address);
+        var trimmed = raw.Trim();
+        if (trimmed == OverloadSentinel)
+            throw new MultimeterOverloadException();
+
+        return double.Parse(trimmed, CultureInfo.InvariantCulture);
+    }
+}

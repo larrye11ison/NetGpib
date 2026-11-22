@@ -1,0 +1,491 @@
+@using NetGpib.Core.Discovery
+@using NetGpib.Core.Gpib
+@using NetGpib.Core.Instruments
+@inject GpibBusScanner Scanner
+@inject GpibTransport Transport
+@inject InstrumentConfirmationTracker ConfirmationTracker
+@implements IAsyncDisposable
+
+<div class="instrument-card">
+    <div class="instrument-card-header">
+        @if (AllowCollapse)
+        {
+            <span class="drag-handle" title="Drag to reorder">&#8942;&#8942;</span>
+        }
+        <span class="instrument-address">#@Address</span>
+        @if (_loading)
+        {
+            <span>Loading...</span>
+        }
+        else if (_discovered is null || _discovered.Status == InstrumentStatus.Unassigned)
+        {
+            <span class="badge badge-unassigned">Unassigned</span>
+        }
+        else
+        {
+            <strong>@_discovered.DisplayName</strong>
+            @if (_discovered.Status == InstrumentStatus.Assumed && !ConfirmationTracker.IsConfirmed(Address))
+            {
+                <span class="badge badge-assumed">Assumed - unverified this session</span>
+                <button @onclick="Confirm">Confirm</button>
+            }
+            else if (_discovered.Status == InstrumentStatus.Assumed)
+            {
+                <span class="badge badge-confirmed">Assumed (confirmed)</span>
+            }
+            else
+            {
+                <span class="badge badge-identified">Identified</span>
+            }
+
+            @if (Collapsed)
+            {
+                <span class="lcd-readout lcd-readout-compact">@(_lastReading ?? "-")</span>
+                @if (_polling)
+                {
+                    <span class="blip-indicator @(_blipOn ? "blip-a" : "blip-b")"></span>
+                }
+            }
+        }
+
+        @if (AllowCollapse && _discovered is not null && _discovered.Status != InstrumentStatus.Unassigned)
+        {
+            <button class="collapse-toggle" @onclick="ToggleCollapsedAsync">@(Collapsed ? "Expand" : "Collapse")</button>
+        }
+    </div>
+
+    @if (!_loading && !Collapsed)
+    {
+        <div class="instrument-card-body">
+            @if (_discovered is null || _discovered.Status == InstrumentStatus.Unassigned)
+            {
+                <p>
+                    <select @bind="_selectedAssignment">
+                        <option value="">-- select instrument --</option>
+                        @foreach (var def in InstrumentRegistry.Definitions)
+                        {
+                            <option value="@def.Key">@def.DisplayName</option>
+                        }
+                    </select>
+                    <button @onclick="AssignAsync">Assign</button>
+                </p>
+            }
+            else
+            {
+                <p>
+                    <button @onclick="DeviceClearAsync">Device Clear</button>
+                    <small>Bus-level reset if the instrument stops responding to commands.</small>
+                    @if (_clearMessage is not null)
+                    {
+                        <span class="command-response">@_clearMessage</span>
+                    }
+                </p>
+
+                @if (_driver is IMultimeter multimeter)
+                {
+                    <h3>Measurement</h3>
+                    <p>
+                        <button @onclick="() => TogglePollingAsync(multimeter)">@(_polling ? "Stop" : "Start") live reading</button>
+                        <span class="lcd-readout">@(_lastReading ?? "-")</span>
+                        @if (_polling)
+                        {
+                            <span class="blip-indicator @(_blipOn ? "blip-a" : "blip-b")"></span>
+                        }
+                        @if (_pollError is not null)
+                        {
+                            <span class="scan-error">@_pollError</span>
+                        }
+                    </p>
+                }
+
+                @if (_driver is Hp3478A dmm)
+                {
+                    <h3>Function &amp; Range</h3>
+                    <p>
+                        <label>
+                            Function:
+                            <select @bind="_hpFunction" @bind:after="OnHpFunctionChangedAsync">
+                                @foreach (var f in Enum.GetValues<Hp3478aFunction>())
+                                {
+                                    <option value="@f">@f</option>
+                                }
+                            </select>
+                        </label>
+                        <button @onclick="() => dmm.SetFunctionAsync(_hpFunction)">Set</button>
+                    </p>
+                    <p>
+                        <label>
+                            Range:
+                            <select @bind="_hpRangeCode">
+                                @foreach (var r in Hp3478aRanges.For(_hpFunction))
+                                {
+                                    <option value="@(r.RangeCode?.ToString() ?? "auto")">@r.Label</option>
+                                }
+                            </select>
+                        </label>
+                        <button @onclick="() => SetHpRangeAsync(dmm)">Set</button>
+                    </p>
+
+                    <h3>Trigger, Digits &amp; Autozero</h3>
+                    <p>
+                        <label>
+                            Trigger:
+                            <select @bind="_hpTrigger">
+                                @foreach (var t in Enum.GetValues<Hp3478aTrigger>())
+                                {
+                                    <option value="@t">@t</option>
+                                }
+                            </select>
+                        </label>
+                        <button @onclick="() => dmm.SetTriggerAsync(_hpTrigger)">Set</button>
+                    </p>
+                    <p>
+                        <label>
+                            Digits:
+                            <select @bind="_hpDigits">
+                                @foreach (var d in Enum.GetValues<Hp3478aDigits>())
+                                {
+                                    <option value="@d">@d</option>
+                                }
+                            </select>
+                        </label>
+                        <button @onclick="() => dmm.SetDigitsAsync(_hpDigits)">Set</button>
+                    </p>
+                    <p>
+                        <label>
+                            <input type="checkbox" @bind="_hpAutozero" />
+                            Autozero
+                        </label>
+                        <button @onclick="() => dmm.SetAutozeroAsync(_hpAutozero)">Set</button>
+                    </p>
+
+                    <h3>Display</h3>
+                    <p>
+                        <input type="text" @bind="_hpDisplayText" placeholder="Custom message, or blank for normal" />
+                        <button @onclick="() => dmm.SetDisplayTextAsync(_hpDisplayText)">Show</button>
+                        <button @onclick="() => dmm.SetDisplayTextAsync(null)">Normal</button>
+                    </p>
+                }
+
+                @if (_driver is Keithley199 kei)
+                {
+                    <h3>Function &amp; Range</h3>
+                    <p>
+                        <label>
+                            Function:
+                            <select @bind="_keiFunction" @bind:after="OnKeiFunctionChangedAsync">
+                                @foreach (var f in Enum.GetValues<Keithley199Function>())
+                                {
+                                    <option value="@f">@f</option>
+                                }
+                            </select>
+                        </label>
+                        <button @onclick="() => kei.SetFunctionAsync(_keiFunction)">Set</button>
+                    </p>
+                    <p>
+                        <label>
+                            Range:
+                            <select @bind="_keiRangeCode">
+                                @foreach (var r in Keithley199Ranges.For(_keiFunction))
+                                {
+                                    <option value="@r.RangeCode">@r.Label</option>
+                                }
+                            </select>
+                        </label>
+                        <button @onclick="() => kei.SetRangeAsync(_keiRangeCode)">Set</button>
+                    </p>
+
+                    <h3>Trigger, Zero, Filter &amp; Rate</h3>
+                    <p>
+                        <label>
+                            Trigger:
+                            <select @bind="_keiTrigger">
+                                @foreach (var t in Enum.GetValues<Keithley199Trigger>())
+                                {
+                                    <option value="@t">@t</option>
+                                }
+                            </select>
+                        </label>
+                        <button @onclick="() => kei.SetTriggerAsync(_keiTrigger)">Set</button>
+                        <button @onclick="() => kei.TriggerReadingAsync()">Trigger (X)</button>
+                    </p>
+                    <p>
+                        <label>
+                            <input type="checkbox" @bind="_keiZero" />
+                            Zero
+                        </label>
+                        <button @onclick="() => kei.SetZeroAsync(_keiZero)">Set</button>
+                    </p>
+                    <p>
+                        <label>
+                            Filter:
+                            <select @bind="_keiFilter">
+                                @foreach (var f in Enum.GetValues<Keithley199Filter>())
+                                {
+                                    <option value="@f">@f</option>
+                                }
+                            </select>
+                        </label>
+                        <button @onclick="() => kei.SetFilterAsync(_keiFilter)">Set</button>
+                    </p>
+                    <p>
+                        <label>
+                            Rate:
+                            <select @bind="_keiRate">
+                                @foreach (var r in Enum.GetValues<Keithley199Rate>())
+                                {
+                                    <option value="@r">@r</option>
+                                }
+                            </select>
+                        </label>
+                        <button @onclick="() => kei.SetRateAsync(_keiRate)">Set</button>
+                    </p>
+                    <p>
+                        <label>
+                            <input type="checkbox" @bind="_keiPrefix" />
+                            Include reading prefix (G0)
+                        </label>
+                        <button @onclick="() => kei.SetDataFormatAsync(_keiPrefix)">Set</button>
+                    </p>
+
+                    <h3>Scanner (Model 1992 card)</h3>
+                    <p>
+                        @for (var ch = 1; ch <= 8; ch++)
+                        {
+                            var channel = ch;
+                            <button class="@(_keiClosedChannel == channel ? "scanner-channel-active" : "")"
+                                    @onclick="() => CloseKeiChannelAsync(kei, channel)">
+                                @channel
+                            </button>
+                        }
+                        <button @onclick="() => OpenAllKeiChannelsAsync(kei)">Open all</button>
+                        <span class="scanner-status">
+                            @(_keiClosedChannel is { } closed ? $"Channel {closed} closed" : "All channels open")
+                        </span>
+                    </p>
+                }
+
+                <h3>Raw command / query</h3>
+                <p>
+                    <input type="text" @bind="_rawCommand" placeholder="*IDN? or any raw command" />
+                    <button @onclick="SendRawAsync">Send</button>
+                    @if (_rawResponse is not null)
+                    {
+                        <div class="command-response">@_rawResponse</div>
+                    }
+                </p>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public int Address { get; set; }
+    [Parameter] public bool Collapsed { get; set; }
+    [Parameter] public EventCallback<bool> CollapsedChanged { get; set; }
+    [Parameter] public bool AllowCollapse { get; set; } = true;
+
+    private bool _loading = true;
+    private DiscoveredInstrument? _discovered;
+    private IInstrumentDriver? _driver;
+    private string _selectedAssignment = string.Empty;
+
+    private Hp3478aFunction _hpFunction = Hp3478aFunction.DcVoltage;
+    private string _hpRangeCode = "auto";
+    private Hp3478aTrigger _hpTrigger = Hp3478aTrigger.Internal;
+    private Hp3478aDigits _hpDigits = Hp3478aDigits.FiveAndHalf;
+    private bool _hpAutozero = true;
+    private string? _hpDisplayText;
+
+    private Keithley199Function _keiFunction = Keithley199Function.DcVoltage;
+    private int _keiRangeCode;
+    private Keithley199Trigger _keiTrigger = Keithley199Trigger.ContinuousOnTalk;
+    private bool _keiZero = true;
+    private Keithley199Filter _keiFilter = Keithley199Filter.Off;
+    private Keithley199Rate _keiRate = Keithley199Rate.FiveAndHalfDigitLineCycle;
+    private bool _keiPrefix;
+    private int? _keiClosedChannel;
+
+    private string? _rawCommand;
+    private string? _rawResponse;
+
+    private bool _polling;
+    private string? _lastReading;
+    private string? _pollError;
+    private CancellationTokenSource? _pollCts;
+    private string? _clearMessage;
+    private bool _blipOn;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshAsync();
+        _loading = false;
+    }
+
+    private async Task RefreshAsync()
+    {
+        _discovered = await Scanner.ClassifyAsync(Address);
+        if (_discovered.DefinitionKey is { } key)
+        {
+            var definition = InstrumentRegistry.FindByKey(key);
+            _driver = definition?.CreateDriver(Transport, Address);
+        }
+    }
+
+    private async Task AssignAsync()
+    {
+        if (string.IsNullOrEmpty(_selectedAssignment))
+            return;
+
+        await Scanner.AssignAsync(Address, _selectedAssignment);
+        await RefreshAsync();
+        ConfirmationTracker.Confirm(Address);
+    }
+
+    private void Confirm() => ConfirmationTracker.Confirm(Address);
+
+    private async Task ToggleCollapsedAsync()
+    {
+        Collapsed = !Collapsed;
+        await CollapsedChanged.InvokeAsync(Collapsed);
+    }
+
+    private async Task DeviceClearAsync()
+    {
+        try
+        {
+            await Transport.DeviceClearAsync(Address);
+            _clearMessage = "Device cleared.";
+        }
+        catch (Exception ex)
+        {
+            _clearMessage = $"Device clear failed: {ex.Message}";
+        }
+    }
+
+    private Task OnHpFunctionChangedAsync()
+    {
+        _hpRangeCode = "auto";
+        return Task.CompletedTask;
+    }
+
+    private Task OnKeiFunctionChangedAsync()
+    {
+        _keiRangeCode = 0; // Auto - matches what SetFunctionAsync now applies on the device
+        return Task.CompletedTask;
+    }
+
+    // _keiClosedChannel just tracks what we last commanded - the instrument doesn't give us a
+    // reliable way to read back the actual closed channel, so this is "last known good," not
+    // a live status readout.
+    private async Task CloseKeiChannelAsync(Keithley199 kei, int channel)
+    {
+        await kei.CloseChannelAsync(channel);
+        _keiClosedChannel = channel;
+    }
+
+    private async Task OpenAllKeiChannelsAsync(Keithley199 kei)
+    {
+        await kei.OpenAllChannelsAsync();
+        _keiClosedChannel = null;
+    }
+
+    private Task SetHpRangeAsync(Hp3478A dmm) =>
+        dmm.SetRangeAsync(_hpRangeCode == "auto" ? null : int.Parse(_hpRangeCode));
+
+    private async Task SendRawAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_rawCommand))
+            return;
+
+        try
+        {
+            _rawResponse = await Transport.QueryAsync(Address, _rawCommand);
+        }
+        catch (Exception ex)
+        {
+            _rawResponse = $"(error: {ex.Message})";
+        }
+    }
+
+    // "N.5 digit" DMM convention: total significant digits shown = N + 1 (the ".5" is a
+    // restricted leading digit, but for display purposes it still counts as a digit position).
+    private int GetSignificantDigits() => _driver switch
+    {
+        Hp3478A => (int)_hpDigits + 1,
+        Keithley199 => _keiRate == Keithley199Rate.FiveAndHalfDigitLineCycle ? 6 : 5,
+        _ => 6,
+    };
+
+    // Fixed-decimal-places formatting (not "G" format) so trailing zeros are always shown -
+    // otherwise the displayed digit count visibly changes from one reading to the next
+    // whenever a value happens to round to fewer significant figures.
+    private static string FormatReading(double value, int significantDigits)
+    {
+        // Clamp to a minimum of 0 "integer digits": a real instrument display keeps a fixed
+        // number of digit positions regardless of where the decimal point falls, it doesn't
+        // keep adding more decimal places the smaller the value gets (that's strict
+        // significant-figure counting, which isn't what a fixed-width display does).
+        var integerDigits = value == 0 ? 1 : Math.Max((int)Math.Floor(Math.Log10(Math.Abs(value))) + 1, 0);
+        var decimalPlaces = Math.Max(significantDigits - integerDigits, 0);
+        return value.ToString($"F{decimalPlaces}", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private async Task TogglePollingAsync(IMultimeter multimeter)
+    {
+        if (_polling)
+        {
+            _pollCts?.Cancel();
+            _polling = false;
+            return;
+        }
+
+        _polling = true;
+        _pollError = null;
+        _pollCts = new CancellationTokenSource();
+        var token = _pollCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    var value = await multimeter.MeasureAsync();
+                    await InvokeAsync(() =>
+                    {
+                        _lastReading = FormatReading(value, GetSignificantDigits());
+                        _pollError = null;
+                        _blipOn = !_blipOn;
+                        StateHasChanged();
+                    });
+                }
+                catch (MultimeterOverloadException)
+                {
+                    await InvokeAsync(() =>
+                    {
+                        _lastReading = "Overload";
+                        _pollError = null;
+                        _blipOn = !_blipOn;
+                        StateHasChanged();
+                    });
+                }
+                catch (Exception ex)
+                {
+                    await InvokeAsync(() =>
+                    {
+                        _pollError = $"Read failed: {ex.Message}";
+                        StateHasChanged();
+                    });
+                }
+            }
+        }, token);
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _pollCts?.Cancel();
+        _pollCts?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

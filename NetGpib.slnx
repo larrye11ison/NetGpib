@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="NetGpib.Core/NetGpib.Core.csproj" />
+  <Project Path="NetGpib.Web/NetGpib.Web.csproj" />
+</Solution>

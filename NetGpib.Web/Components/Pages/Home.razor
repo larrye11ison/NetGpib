@@ -1,0 +1,241 @@
+@page "/"
+@using NetGpib.Core.Discovery
+@using NetGpib.Web.Components.Instruments
+@inject GpibBusScanner Scanner
+@inject BenchLayoutStore LayoutStore
+@rendermode InteractiveServer
+
+<PageTitle>NetGpib Bench</PageTitle>
+
+<h1>Bench</h1>
+
+<p>
+    <button class="btn-scan" @onclick="ScanAsync" disabled="@_scanning">
+        @(_scanning ? "Scanning..." : "Scan Bus")
+    </button>
+    @if (_scanError is not null)
+    {
+        <span class="scan-error">@_scanError</span>
+    }
+</p>
+
+<p class="layout-toolbar">
+    <input type="text" @bind="_newLayoutName" placeholder="Layout name" />
+    <button @onclick="SaveNamedLayoutAsync">Save as...</button>
+    @if (_layoutNames.Count > 0)
+    {
+        <select @bind="_selectedLayoutName">
+            @foreach (var name in _layoutNames)
+            {
+                <option value="@name">@name</option>
+            }
+        </select>
+        <button @onclick="LoadNamedLayoutAsync">Load</button>
+    }
+    <button @onclick="ResetToDefaultOrderAsync">Reset to default order</button>
+</p>
+
+@if (_results is not null)
+{
+    if (_results.Count == 0)
+    {
+        <p>No listeners found on the bus.</p>
+    }
+    else
+    {
+        <div class="bench-stack">
+            @foreach (var address in VisibleOrder)
+            {
+                <div class="bench-card-wrapper @(_draggedAddress == address ? "dragging" : "") @(IsDragOverTarget(address) ? "drag-over" : "")"
+                     draggable="true"
+                     @key="address"
+                     @ondragstart="() => OnDragStart(address)"
+                     @ondragend="OnDragEnd"
+                     @ondragenter="() => OnDragEnter(address)"
+                     @ondragleave="() => OnDragLeave(address)"
+                     @ondragover:preventDefault="true"
+                     @ondrop="() => HandleDrop(address)">
+                    <InstrumentPanel Address="@address"
+                                     Collapsed="@_collapsedState.GetValueOrDefault(address, false)"
+                                     CollapsedChanged="@(collapsed => OnCollapsedChangedAsync(address, collapsed))" />
+                </div>
+            }
+        </div>
+    }
+}
+
+@code {
+    private IReadOnlyList<DiscoveredInstrument>? _results;
+    private bool _scanning;
+    private string? _scanError;
+
+    private readonly List<int> _fullOrder = new();
+    private readonly Dictionary<int, bool> _collapsedState = new();
+    private int? _draggedAddress;
+
+    // Counter per address, not a bool: drag events fire repeatedly as the cursor crosses the
+    // nested elements inside each card's InstrumentPanel, so a simple enter/leave boolean
+    // flickers badly. The highlight stays on as long as the enter count is above zero.
+    private readonly Dictionary<int, int> _dragEnterCounts = new();
+
+    private IReadOnlyList<string> _layoutNames = Array.Empty<string>();
+    private string _newLayoutName = string.Empty;
+    private string _selectedLayoutName = string.Empty;
+
+    private IEnumerable<int> VisibleOrder =>
+        _fullOrder.Where(a => _results?.Any(r => r.Address == a) == true);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var current = LayoutStore.GetCurrent();
+        foreach (var entry in current.Entries)
+        {
+            _fullOrder.Add(entry.Address);
+            _collapsedState[entry.Address] = entry.Collapsed;
+        }
+        _layoutNames = LayoutStore.ListNamedLayouts();
+
+        await ScanAsync();
+    }
+
+    private async Task ScanAsync()
+    {
+        _scanning = true;
+        _scanError = null;
+        StateHasChanged();
+        try
+        {
+            _results = await Scanner.ScanAsync();
+
+            foreach (var r in _results)
+            {
+                if (!_fullOrder.Contains(r.Address))
+                    _fullOrder.Add(r.Address);
+            }
+
+            await PersistCurrentLayoutAsync();
+        }
+        catch (Exception ex)
+        {
+            _scanError = $"Scan failed: {ex.Message}";
+        }
+        finally
+        {
+            _scanning = false;
+        }
+    }
+
+    private bool IsDragOverTarget(int address) =>
+        _draggedAddress is not null && _draggedAddress != address && _dragEnterCounts.GetValueOrDefault(address) > 0;
+
+    private void OnDragStart(int address) => _draggedAddress = address;
+
+    private void OnDragEnd()
+    {
+        _draggedAddress = null;
+        _dragEnterCounts.Clear();
+    }
+
+    private void OnDragEnter(int address) =>
+        _dragEnterCounts[address] = _dragEnterCounts.GetValueOrDefault(address) + 1;
+
+    private void OnDragLeave(int address) =>
+        _dragEnterCounts[address] = Math.Max(0, _dragEnterCounts.GetValueOrDefault(address) - 1);
+
+    private void HandleDrop(int targetAddress)
+    {
+        _dragEnterCounts.Clear();
+
+        if (_draggedAddress is null || _draggedAddress == targetAddress)
+            return;
+
+        var dragged = _draggedAddress.Value;
+        _draggedAddress = null;
+
+        var draggedIndex = _fullOrder.IndexOf(dragged);
+        var targetIndexBefore = _fullOrder.IndexOf(targetAddress);
+        if (draggedIndex < 0 || targetIndexBefore < 0)
+            return;
+
+        _fullOrder.RemoveAt(draggedIndex);
+        var targetIndexAfter = _fullOrder.IndexOf(targetAddress);
+        // Direction matters: dragging downward should land the item just after the target
+        // (its neighbor shifts up); dragging upward should land it just before the target
+        // (its neighbor shifts down). Using the same "insert before" index for both directions
+        // makes an adjacent downward drag a no-op, which is the bug that was reported.
+        var insertAt = draggedIndex < targetIndexBefore ? targetIndexAfter + 1 : targetIndexAfter;
+        _fullOrder.Insert(insertAt, dragged);
+
+        _ = PersistCurrentLayoutAsync();
+    }
+
+    private async Task OnCollapsedChangedAsync(int address, bool collapsed)
+    {
+        _collapsedState[address] = collapsed;
+        await PersistCurrentLayoutAsync();
+    }
+
+    // The saved-layouts dropdown should only ever reflect "this named layout is exactly what's
+    // currently active" - true right after a Load, false the moment anything changes (drag,
+    // collapse, scan, reset). Every caller except LoadNamedLayoutAsync wants it cleared.
+    private Task PersistCurrentLayoutAsync(bool clearSelectedLayout = true)
+    {
+        if (clearSelectedLayout)
+            _selectedLayoutName = string.Empty;
+
+        return LayoutStore.SaveCurrentAsync(BuildLayout());
+    }
+
+    private BenchLayout BuildLayout() => new()
+    {
+        Entries = _fullOrder
+            .Select(a => new BenchLayoutEntry { Address = a, Collapsed = _collapsedState.GetValueOrDefault(a, false) })
+            .ToList(),
+    };
+
+    private async Task SaveNamedLayoutAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_newLayoutName))
+            return;
+
+        await LayoutStore.SaveNamedAsync(_newLayoutName, BuildLayout());
+        _layoutNames = LayoutStore.ListNamedLayouts();
+        _selectedLayoutName = _newLayoutName;
+        _newLayoutName = string.Empty;
+    }
+
+    private async Task LoadNamedLayoutAsync()
+    {
+        if (string.IsNullOrEmpty(_selectedLayoutName))
+            return;
+
+        var layout = LayoutStore.GetNamed(_selectedLayoutName);
+        if (layout is null)
+            return;
+
+        var newOrder = layout.Entries.Select(e => e.Address).ToList();
+        // Keep any currently-known addresses the loaded layout doesn't mention, appended at
+        // the end, so reconnected-but-unlisted instruments don't just vanish from view.
+        foreach (var address in _fullOrder.Where(a => !newOrder.Contains(a)))
+            newOrder.Add(address);
+
+        _fullOrder.Clear();
+        _fullOrder.AddRange(newOrder);
+
+        _collapsedState.Clear();
+        foreach (var entry in layout.Entries)
+            _collapsedState[entry.Address] = entry.Collapsed;
+
+        await PersistCurrentLayoutAsync(clearSelectedLayout: false);
+    }
+
+    // Back to a known baseline: ascending by address, everything expanded. Useful both as a
+    // genuine "start over" action and for testing that Save/Load actually do something,
+    // since without this there was no way to get back to a non-custom order to compare against.
+    private async Task ResetToDefaultOrderAsync()
+    {
+        _fullOrder.Sort();
+        _collapsedState.Clear();
+        await PersistCurrentLayoutAsync();
+    }
+}

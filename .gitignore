@@ -1,0 +1,9 @@
+bin/
+obj/
+publish/
+.vs/
+*.user
+# Runtime state written next to the app
+instrument-assignments.json
+bench-layout.json
+bench-layouts/
