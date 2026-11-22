@@ -8,7 +8,7 @@
 
 <div class="instrument-layout">
     <div class="display-col">
-        <Readout Value="@Reading" Unit="@Unit" Mode="@Annunciator" Live="@IsLive" Blip="@Blip" Fault="@Overload" />
+        <Readout Value="@Reading" Unit="@Unit" Mode="@Annunciator" Live="@IsLive" Tick="@Stats.Frame" Rate="@Stats.Rate" Fault="@Overload" />
         <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive">
             @(IsLive ? "Stop" : "Run")
         </button>

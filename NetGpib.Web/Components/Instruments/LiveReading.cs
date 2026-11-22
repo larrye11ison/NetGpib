@@ -8,15 +8,17 @@ public sealed class LiveReading
     public string? Text { get; private set; }
     public bool Fault { get; private set; }
     public bool Running { get; private set; }
-    public bool Blip { get; private set; }
+
+    // Reading count, for the header's activity ring.
+    public long Tick { get; private set; }
 
     public event Action? Changed;
 
-    public void Publish(string text, bool fault = false)
+    public void Publish(string text, long tick, bool fault = false)
     {
         Text = text;
         Fault = fault;
-        Blip = !Blip;
+        Tick = tick;
         Changed?.Invoke();
     }
 

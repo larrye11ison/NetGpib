@@ -6,7 +6,7 @@
         <span>@(State.Text ?? "-")</span>
         @if (State.Running)
         {
-            <span class="lcd-live @(State.Blip ? "blip-a" : "blip-b")"></span>
+            <ActivityRing Tick="@State.Tick" Live="true" />
         }
     </span>
 }

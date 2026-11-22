@@ -1,0 +1,17 @@
+@* Reading activity indicator: 8 segments, the lit one advances exactly one step per reading
+   (with a short fading trail). Unlike a timed flash it can't saturate at high reading rates:
+   fast readings make it whirl, slow ones tick, and if readings stop it freezes. *@
+<span class="activity @(Live ? "is-live" : "")" aria-hidden="true">
+    @for (var i = 0; i < Segments; i++)
+    {
+        var age = (int)(((Tick - i) % Segments + Segments) % Segments);
+        <i class="@(Live && Tick > 0 && age < 3 ? $"a{age}" : null)" style="--i:@i"></i>
+    }
+</span>
+
+@code {
+    private const int Segments = 8;
+
+    [Parameter] public long Tick { get; set; }
+    [Parameter] public bool Live { get; set; }
+}

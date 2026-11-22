@@ -475,28 +475,32 @@ input[type=checkbox] { width: 1rem; height: 1rem; accent-color: var(--accent); m
 .lcd.is-stale .lcd-value, .lcd.is-stale .lcd-unit { color: var(--lcd-dim); text-shadow: none; }
 .lcd.is-fault .lcd-value { color: var(--lcd-fault); text-shadow: 0 0 12px rgb(255 107 91 / 0.3); }
 
-/* Live-reading "blip" - alternates between two classes with DIFFERENT animation names (not
-   just different class names) so the animation-name actually changes on each reading, which
-   is what makes the browser restart it. */
-.lcd-live {
-    flex: none;
-    width: 0.55rem;
-    height: 0.55rem;
-    border-radius: 50%;
-    background: var(--lcd-edge);
-}
-.lcd-live.blip-a, .lcd-live.blip-b { background: var(--lcd-fg); }
-.blip-a { animation: blip-flash-a 0.7s ease-out; }
-.blip-b { animation: blip-flash-b 0.7s ease-out; }
+/* Reading activity: rate text + an 8-segment ring whose lit segment steps once per displayed
+   update (see ActivityRing.razor). Pure state, no timed animation, so it can't saturate. */
+.lcd-activity { display: inline-flex; align-items: center; gap: 0.45rem; flex: none; }
+.lcd-rate { color: var(--lcd-fg); opacity: 0.75; font-size: 0.7rem; min-width: 2.6rem; text-align: right; }
 
-@keyframes blip-flash-a {
-    0%   { background: #fff; box-shadow: 0 0 8px 2px var(--lcd-fg); }
-    100% { background: var(--lcd-fg); box-shadow: none; }
+.activity {
+    position: relative;
+    flex: none;
+    width: 0.9rem;
+    height: 0.9rem;
 }
-@keyframes blip-flash-b {
-    0%   { background: #fff; box-shadow: 0 0 8px 2px var(--lcd-fg); }
-    100% { background: var(--lcd-fg); box-shadow: none; }
+.activity > i {
+    position: absolute;
+    left: calc(50% - 1px);
+    top: 0;
+    width: 2px;
+    height: 0.28rem;
+    border-radius: 1px;
+    background: var(--lcd-edge);
+    transform-origin: 1px 0.45rem;
+    transform: rotate(calc(var(--i) * 45deg));
 }
+.activity.is-live > i { background: #23452f; }
+.activity > i.a0 { background: var(--lcd-fg); box-shadow: 0 0 4px var(--lcd-fg); }
+.activity > i.a1 { background: color-mix(in srgb, var(--lcd-fg) 60%, var(--lcd-bg)); }
+.activity > i.a2 { background: color-mix(in srgb, var(--lcd-fg) 30%, var(--lcd-bg)); }
 
 /* ---------- Power supply ---------- */
 

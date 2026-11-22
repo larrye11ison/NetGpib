@@ -12,6 +12,7 @@ public abstract class InstrumentControlsBase : ComponentBase, IDisposable
     [Parameter] public RenderFragment? BusTools { get; set; }
 
     protected readonly ContinuousReader Reader = new();
+    protected readonly ReadingStats Stats = new();
     protected bool Busy;
     protected string? CommandError;
 
@@ -37,6 +38,25 @@ public abstract class InstrumentControlsBase : ComponentBase, IDisposable
         {
             Busy = false;
         }
+    }
+
+    // Call from inside InvokeAsync after updating the reading fields. Every reading is counted;
+    // the page is only re-rendered when the throttle allows (~20/s).
+    protected void RecordReading(string compactText, bool fault = false)
+    {
+        Stats.Record();
+        if (!Stats.ShouldRender())
+            return;
+
+        Live.Publish(compactText, Stats.Frame, fault);
+        StateHasChanged();
+    }
+
+    protected void StartLive(Func<CancellationToken, Task> iteration)
+    {
+        Stats.Reset();
+        Live.SetRunning(true);
+        Reader.Start(iteration);
     }
 
     protected void StopLive()

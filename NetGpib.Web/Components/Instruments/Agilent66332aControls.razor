@@ -10,9 +10,10 @@
 <div class="instrument-layout">
     <div class="display-col">
         <div class="lcd-stack">
-            <Readout Value="@_measuredVoltage" Unit="V" Mode="@($"VOLTAGE · SET {_setVoltageLabel ?? "?"}")" Live="@IsLive" Blip="@_blip" Placeholder="--.---" />
-            <Readout Value="@_measuredCurrent" Unit="@CurrentUnit" Mode="@CurrentAnnunciator" Live="@IsLive" Blip="@_blip"
-                     Fault="@_currentSaturated" Placeholder="-.----" />
+            <Readout Value="@_measuredVoltage" Unit="V" Mode="@($"VOLTAGE · SET {_setVoltageLabel ?? "?"}")" Live="@IsLive"
+                     Tick="@Stats.Frame" Rate="@Stats.Rate" Placeholder="--.---" />
+            <Readout Value="@_measuredCurrent" Unit="@CurrentUnit" Mode="@CurrentAnnunciator" Live="@IsLive"
+                     Tick="@Stats.Frame" ShowRate="false" Fault="@_currentSaturated" Placeholder="-.----" />
         </div>
         <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive">
             @(IsLive ? "Stop readback" : "Run readback")
@@ -98,7 +99,6 @@
     private string? _measuredVoltage;
     private string? _measuredCurrent;
     private string? _readError;
-    private bool _blip;
 
     protected override Task OnInitializedAsync() => RefreshStateAsync();
 
@@ -173,8 +173,7 @@
         }
 
         _readError = null;
-        Live.SetRunning(true);
-        Reader.Start(async ct =>
+        StartLive(async ct =>
         {
             double volts, amps;
             try
@@ -201,10 +200,11 @@
                 _measuredVoltage = volts.ToString("F3", CultureInfo.InvariantCulture);
                 _measuredCurrent = FormatCurrent(amps);
                 _currentSaturated = IsLowRange && Math.Abs(amps) >= LowRangeSaturationAmps;
+                var hadError = _readError is not null;
                 _readError = null;
-                _blip = !_blip;
-                Live.Publish($"{_measuredVoltage} V · {_measuredCurrent} {CurrentUnit}");
-                StateHasChanged();
+                RecordReading($"{_measuredVoltage} V · {_measuredCurrent} {CurrentUnit}");
+                if (hadError)
+                    StateHasChanged();
             });
         });
     }

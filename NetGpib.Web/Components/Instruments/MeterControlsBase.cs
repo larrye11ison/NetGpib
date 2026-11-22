@@ -7,7 +7,6 @@ public abstract class MeterControlsBase : InstrumentControlsBase
     protected string? Reading;
     protected bool Overload;
     protected string? ReadError;
-    protected bool Blip;
 
     protected abstract IMultimeter Meter { get; }
 
@@ -26,8 +25,7 @@ public abstract class MeterControlsBase : InstrumentControlsBase
         }
 
         ReadError = null;
-        Live.SetRunning(true);
-        Reader.Start(async ct =>
+        StartLive(async ct =>
         {
             string text;
             bool overload;
@@ -58,12 +56,13 @@ public abstract class MeterControlsBase : InstrumentControlsBase
 
             await InvokeAsync(() =>
             {
+                var hadError = ReadError is not null;
                 Reading = text;
                 Overload = overload;
                 ReadError = null;
-                Blip = !Blip;
-                Live.Publish(overload ? text : $"{text} {Unit}".TrimEnd(), overload);
-                StateHasChanged();
+                RecordReading(overload ? text : $"{text} {Unit}".TrimEnd(), overload);
+                if (hadError)
+                    StateHasChanged(); // make sure a cleared error disappears even if throttled
             });
         });
     }
