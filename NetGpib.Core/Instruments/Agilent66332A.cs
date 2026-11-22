@@ -12,6 +12,9 @@ public sealed class Agilent66332A : InstrumentDriverBase, IPowerSupply
     {
     }
 
+    // SCPI / IEEE 488.2: device clear only flushes I/O buffers, output and setpoints are kept.
+    protected override bool ResyncWithDeviceClear => true;
+
     public Task SetVoltageAsync(ElectricPotential voltage) =>
         SendCommandAsync($"VOLT {voltage.Volts.ToString(CultureInfo.InvariantCulture)}");
 

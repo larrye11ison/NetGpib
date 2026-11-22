@@ -73,7 +73,19 @@ public sealed class GpibBusScanner
         catch (GpibException)
         {
             // No IDN support, or it didn't respond in time - fall through to the
-            // assumed/unassigned path below.
+            // assumed/unassigned path below. Device clear first: a slow instrument may have
+            // started answering just as the short timeout expired, and the rest of that reply
+            // would otherwise be read as the answer to the next query (this is how the 66332A
+            // ended up identified as "EWLETT-PACKARD,..."). It also un-wedges a non-488.2
+            // instrument whose parser choked on "*IDN?". Only reached for addresses that
+            // aren't already trusted as a non-IDN instrument (those return early above).
+            try
+            {
+                await _transport.DeviceClearAsync(pad).ConfigureAwait(false);
+            }
+            catch (GpibException)
+            {
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(idn))
