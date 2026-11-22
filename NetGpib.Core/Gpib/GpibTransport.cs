@@ -29,6 +29,7 @@ public sealed class GpibTransport : IDisposable
         await _lock.WaitAsync().ConfigureAwait(false);
         try
         {
+            ThrowIfDisposed();
             return await Task.Run(() =>
             {
                 var status = NativeGpib.ibln(_boardDescriptor, pad, 0, out short found);
@@ -96,6 +97,7 @@ public sealed class GpibTransport : IDisposable
         await _lock.WaitAsync().ConfigureAwait(false);
         try
         {
+            ThrowIfDisposed();
             return await Task.Run(() =>
             {
                 var ud = GetOrOpenDevice(pad);
@@ -135,12 +137,29 @@ public sealed class GpibTransport : IDisposable
         }
     }
 
+    // Takes the bus lock before going offline: calling ibonl while another thread is mid-exchange
+    // (e.g. a live-reading loop blocked in ibrd at app shutdown) trips a libgpib assertion
+    // (conf_lock_board: conf->has_lock == 0) and aborts the whole process. The lock is
+    // deliberately not disposed, so late callers get a clean ObjectDisposedException below
+    // instead of racing a disposed semaphore.
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        foreach (var ud in _deviceDescriptors.Values)
-            NativeGpib.ibonl(ud, 0);
-        _lock.Dispose();
+
+        var acquired = _lock.Wait(TimeSpan.FromSeconds(5));
+        try
+        {
+            foreach (var ud in _deviceDescriptors.Values)
+                NativeGpib.ibonl(ud, 0);
+            _deviceDescriptors.Clear();
+        }
+        finally
+        {
+            if (acquired)
+                _lock.Release();
+        }
     }
+
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
 }
