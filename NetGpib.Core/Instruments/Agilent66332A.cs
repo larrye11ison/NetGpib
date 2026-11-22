@@ -1,46 +1,59 @@
-using System.Globalization;
 using NetGpib.Core.Gpib;
 using UnitsNet;
 
 namespace NetGpib.Core.Instruments;
 
-// Agilent/HP/Keysight 66332A dynamic measurement DC source. SCPI command set, shared across
-// most of the 66xxxA "system DC source" family.
-public sealed class Agilent66332A : InstrumentDriverBase, IPowerSupply
+// Current *measurement* range. The output itself is single-range (20 V / 5 A); this selects
+// the readback resolution. Low is for small currents - readings saturate above ~20 mA.
+public enum Agilent66332aCurrentRange
 {
+    High,
+    Low,
+}
+
+// HP/Agilent/Keysight 66332A dynamic measurement DC source. SCPI command set, shared across
+// most of the 66xxxA "system DC source" family. Error checking and resync come from
+// ScpiInstrumentDriver. Verified on the user's unit (firmware A.01.03, SCPI 1995.0):
+// SENS:CURR:RANG MIN = 20 mA, MAX = 5.1188 A; no SENS:CURR:RANG:AUTO on this firmware.
+public sealed class Agilent66332A : ScpiInstrumentDriver, IPowerSupply
+{
+    // Readback at or below this is the low (20 mA) range; the high range reads back ~5.1 A.
+    private const double LowRangeCeilingAmps = 0.05;
+
     public Agilent66332A(GpibTransport transport, int address) : base(transport, address)
     {
     }
 
-    // SCPI / IEEE 488.2: device clear only flushes I/O buffers, output and setpoints are kept.
-    protected override bool ResyncWithDeviceClear => true;
-
     public Task SetVoltageAsync(ElectricPotential voltage) =>
-        SendCommandAsync($"VOLT {voltage.Volts.ToString(CultureInfo.InvariantCulture)}");
+        SendCommandAsync($"VOLT {FormatNumber(voltage.Volts)}");
 
     public Task SetCurrentAsync(ElectricCurrent current) =>
-        SendCommandAsync($"CURR {current.Amperes.ToString(CultureInfo.InvariantCulture)}");
+        SendCommandAsync($"CURR {FormatNumber(current.Amperes)}");
 
     public async Task<ElectricPotential> MeasureVoltageAsync() =>
-        ElectricPotential.FromVolts(ParseDouble(await QueryAsync("MEAS:VOLT?")));
+        ElectricPotential.FromVolts(await QueryDoubleAsync("MEAS:VOLT?"));
 
     public async Task<ElectricCurrent> MeasureCurrentAsync() =>
-        ElectricCurrent.FromAmperes(ParseDouble(await QueryAsync("MEAS:CURR?")));
+        ElectricCurrent.FromAmperes(await QueryDoubleAsync("MEAS:CURR?"));
 
     // Programmed setpoints (not measurements) - lets the UI show what the supply is currently
     // set to rather than assuming power-on defaults.
     public async Task<ElectricPotential> GetVoltageSetpointAsync() =>
-        ElectricPotential.FromVolts(ParseDouble(await QueryAsync("VOLT?")));
+        ElectricPotential.FromVolts(await QueryDoubleAsync("VOLT?"));
 
     public async Task<ElectricCurrent> GetCurrentSetpointAsync() =>
-        ElectricCurrent.FromAmperes(ParseDouble(await QueryAsync("CURR?")));
+        ElectricCurrent.FromAmperes(await QueryDoubleAsync("CURR?"));
 
     public Task SetOutputEnabledAsync(bool enabled) =>
-        SendCommandAsync(enabled ? "OUTPUT ON" : "OUTPUT OFF");
+        SendCommandAsync(enabled ? "OUTP ON" : "OUTP OFF");
 
-    public async Task<bool> GetOutputEnabledAsync() =>
-        (await QueryAsync("OUTPUT?")).Trim() == "1";
+    public Task<bool> GetOutputEnabledAsync() => QueryBoolAsync("OUTP?");
 
-    private static double ParseDouble(string raw) =>
-        double.Parse(raw.Trim(), CultureInfo.InvariantCulture);
+    public Task SetCurrentRangeAsync(Agilent66332aCurrentRange range) =>
+        SendCommandAsync(range == Agilent66332aCurrentRange.Low ? "SENS:CURR:RANG MIN" : "SENS:CURR:RANG MAX");
+
+    public async Task<Agilent66332aCurrentRange> GetCurrentRangeAsync() =>
+        await QueryDoubleAsync("SENS:CURR:RANG?") <= LowRangeCeilingAmps
+            ? Agilent66332aCurrentRange.Low
+            : Agilent66332aCurrentRange.High;
 }

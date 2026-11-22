@@ -11,7 +11,8 @@
     <div class="display-col">
         <div class="lcd-stack">
             <Readout Value="@_measuredVoltage" Unit="V" Mode="@($"VOLTAGE · SET {_setVoltageLabel ?? "?"}")" Live="@IsLive" Blip="@_blip" Placeholder="--.---" />
-            <Readout Value="@_measuredCurrent" Unit="A" Mode="@($"CURRENT · LIM {_setCurrentLabel ?? "?"}")" Live="@IsLive" Blip="@_blip" Placeholder="-.----" />
+            <Readout Value="@_measuredCurrent" Unit="@CurrentUnit" Mode="@CurrentAnnunciator" Live="@IsLive" Blip="@_blip"
+                     Fault="@_currentSaturated" Placeholder="-.----" />
         </div>
         <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive">
             @(IsLive ? "Stop readback" : "Run readback")
@@ -37,6 +38,13 @@
             {
                 <button type="button" class="btn" disabled="@Busy" @onclick="RefreshStateAsync">State unknown - retry</button>
             }
+        </div>
+
+        <div class="control-row">
+            <span class="control-label" title="Current measurement range - sets readback resolution, not the output limit">Current range</span>
+            <Segmented TValue="Agilent66332aCurrentRange" Options="Ranges" Label="RangeLabel"
+                       Selected="r => r == _range" OnSelect="SetRangeAsync"
+                       Disabled="Busy" AriaLabel="Current measurement range" />
         </div>
 
         <form class="setpoint-form" @onsubmit="ApplySetpointsAsync">
@@ -74,6 +82,13 @@
 @code {
     [Parameter, EditorRequired] public Agilent66332A Driver { get; set; } = default!;
 
+    private static readonly Agilent66332aCurrentRange[] Ranges = Enum.GetValues<Agilent66332aCurrentRange>();
+
+    // Readings at or above this on the low range are pinned at the range limit.
+    private const double LowRangeSaturationAmps = 0.0205;
+
+    private Agilent66332aCurrentRange? _range;
+    private bool _currentSaturated;
     private bool? _output;
     private string? _voltageInput;
     private string? _currentInput;
@@ -92,13 +107,37 @@
         var output = await Driver.GetOutputEnabledAsync();
         var voltage = await Driver.GetVoltageSetpointAsync();
         var current = await Driver.GetCurrentSetpointAsync();
+        var range = await Driver.GetCurrentRangeAsync();
 
         _output = output;
+        _range = range;
         _voltageInput = FormatVolts(voltage.Volts);
         _currentInput = FormatAmps(current.Amperes);
         _setVoltageLabel = _voltageInput;
         _setCurrentLabel = _currentInput;
     });
+
+    private bool IsLowRange => _range == Agilent66332aCurrentRange.Low;
+
+    private string CurrentUnit => IsLowRange ? "mA" : "A";
+
+    private string CurrentAnnunciator =>
+        $"CURRENT · {(IsLowRange ? "20 mA RNG" : "5 A RNG")} · LIM {_setCurrentLabel ?? "?"}";
+
+    private static string RangeLabel(Agilent66332aCurrentRange r) =>
+        r == Agilent66332aCurrentRange.Low ? "20 mA" : "5 A";
+
+    private Task SetRangeAsync(Agilent66332aCurrentRange range) =>
+        RunCommandAsync(() => Driver.SetCurrentRangeAsync(range), () =>
+        {
+            _range = range;
+            _measuredCurrent = null; // previous reading was in the other range's units
+        });
+
+    // Low range: show mA with 0.1 µA resolution; high range: A with 0.1 mA resolution.
+    private string FormatCurrent(double amps) => IsLowRange
+        ? (amps * 1000).ToString("F4", CultureInfo.InvariantCulture)
+        : amps.ToString("F4", CultureInfo.InvariantCulture);
 
     private Task ToggleOutputAsync()
     {
@@ -160,10 +199,11 @@
             await InvokeAsync(() =>
             {
                 _measuredVoltage = volts.ToString("F3", CultureInfo.InvariantCulture);
-                _measuredCurrent = amps.ToString("F4", CultureInfo.InvariantCulture);
+                _measuredCurrent = FormatCurrent(amps);
+                _currentSaturated = IsLowRange && Math.Abs(amps) >= LowRangeSaturationAmps;
                 _readError = null;
                 _blip = !_blip;
-                Live.Publish($"{_measuredVoltage} V · {_measuredCurrent} A");
+                Live.Publish($"{_measuredVoltage} V · {_measuredCurrent} {CurrentUnit}");
                 StateHasChanged();
             });
         });

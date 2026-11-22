@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text;
 
 namespace NetGpib.Core.Gpib;
 
@@ -44,52 +43,25 @@ public sealed class GpibTransport : IDisposable
         }
     }
 
+    // Runs a multi-step exchange with exclusive use of the bus for its whole duration - see
+    // GpibSession. The single-operation methods below are shorthands for one-step sessions.
+    public Task<T> ExecuteAsync<T>(int pad, Func<GpibSession, T> exchange, int timeoutCode = GpibTimeout.T3s) =>
+        RunLockedAsync(pad, timeoutCode, ud => exchange(new GpibSession(ud, pad)));
+
     public Task WriteAsync(int pad, string data, int timeoutCode = GpibTimeout.T3s) =>
-        RunLockedAsync(pad, timeoutCode, ud =>
-        {
-            var bytes = Encoding.ASCII.GetBytes(data);
-            var status = NativeGpib.ibwrt(ud, bytes, bytes.Length);
-            if ((status & (int)IbSta.Err) != 0)
-                throw new GpibException($"ibwrt failed for pad {pad}", NativeGpib.ThreadIberr());
-            return true;
-        });
+        ExecuteAsync(pad, s => { s.Write(data); return true; }, timeoutCode);
 
     public Task<string> ReadAsync(int pad, int timeoutCode = GpibTimeout.T3s, int bufferSize = 512) =>
-        RunLockedAsync(pad, timeoutCode, ud => ReadRaw(ud, pad, bufferSize));
+        ExecuteAsync(pad, s => s.Read(bufferSize), timeoutCode);
 
     // Selected Device Clear (SDC) - a bus-level protocol reset of the device's parser state
     // machine, independent of whatever ASCII command sequence it thinks it's mid-way through.
     // Useful as a recovery action if a device ever stops responding to commands.
     public Task DeviceClearAsync(int pad) =>
-        RunLockedAsync(pad, GpibTimeout.T3s, ud =>
-        {
-            var status = NativeGpib.ibclr(ud);
-            if ((status & (int)IbSta.Err) != 0)
-                throw new GpibException($"ibclr failed for pad {pad}", NativeGpib.ThreadIberr());
-            return true;
-        });
+        ExecuteAsync(pad, s => { s.Clear(); return true; });
 
     public Task<string> QueryAsync(int pad, string command, int timeoutCode = GpibTimeout.T3s, int bufferSize = 512) =>
-        RunLockedAsync(pad, timeoutCode, ud =>
-        {
-            var bytes = Encoding.ASCII.GetBytes(command);
-            var writeStatus = NativeGpib.ibwrt(ud, bytes, bytes.Length);
-            if ((writeStatus & (int)IbSta.Err) != 0)
-                throw new GpibException($"ibwrt failed for pad {pad}", NativeGpib.ThreadIberr());
-
-            return ReadRaw(ud, pad, bufferSize);
-        });
-
-    private static string ReadRaw(int ud, int pad, int bufferSize)
-    {
-        var buffer = new byte[bufferSize];
-        var readStatus = NativeGpib.ibrd(ud, buffer, buffer.Length);
-        if ((readStatus & (int)IbSta.Err) != 0)
-            throw new GpibException($"ibrd failed for pad {pad}", NativeGpib.ThreadIberr());
-
-        var count = (int)NativeGpib.ThreadIbcntl();
-        return Encoding.ASCII.GetString(buffer, 0, count).TrimEnd('\r', '\n');
-    }
+        ExecuteAsync(pad, s => s.Query(command, bufferSize), timeoutCode);
 
     private async Task<T> RunLockedAsync<T>(int pad, int timeoutCode, Func<int, T> action)
     {

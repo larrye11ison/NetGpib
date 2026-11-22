@@ -1,9 +1,12 @@
 using NetGpib.Core.Gpib;
+using NetGpib.Core.Instruments.Errors;
 
 namespace NetGpib.Core.Instruments;
 
 public abstract class InstrumentDriverBase : IInstrumentDriver
 {
+    private bool _errorReportingInitialized;
+
     protected GpibTransport Transport { get; }
     public int Address { get; }
 
@@ -21,41 +24,80 @@ public abstract class InstrumentDriverBase : IInstrumentDriver
     // defaults and wipe the user's function/range settings.
     protected virtual bool ResyncWithDeviceClear => false;
 
-    public async Task<string> QueryAsync(string command)
+    // How this instrument reports command errors, or null if it can't (or we don't check).
+    // When set, every SendCommandAsync is verified, and a failed exchange is explained with
+    // the instrument's own error message where it has one.
+    protected virtual IErrorReporter? ErrorReporter => null;
+
+    public Task<string> QueryAsync(string command) =>
+        ExchangeAsync(command, s => s.Query(command));
+
+    // Writes a command and, if this driver has an ErrorReporter, confirms the instrument
+    // accepted it - throwing InstrumentErrorException with the instrument's own message if not.
+    public Task SendCommandAsync(string command) =>
+        ExchangeAsync(command, s =>
+        {
+            s.Write(command);
+            CheckForErrors(s, command);
+            return true;
+        });
+
+    // Runs a complete exchange in one GpibSession (exclusive bus access), with this driver's
+    // error reporting and resync behaviour applied. Drivers with multi-step exchanges of their
+    // own can call this directly.
+    protected Task<T> ExchangeAsync<T>(string description, Func<GpibSession, T> exchange) =>
+        Transport.ExecuteAsync(Address, s =>
+        {
+            try
+            {
+                EnsureErrorReportingInitialized(s);
+                return exchange(s);
+            }
+            catch (GpibException ex) when (ResyncWithDeviceClear || ErrorReporter is not null)
+            {
+                // Throws InstrumentErrorException if the instrument can explain the failure;
+                // otherwise falls through and the original bus error is rethrown.
+                RecoverFromFailure(s, description, ex);
+                throw;
+            }
+        });
+
+    private void EnsureErrorReportingInitialized(GpibSession session)
     {
-        try
-        {
-            return await Transport.QueryAsync(Address, command);
-        }
-        catch (GpibException) when (ResyncWithDeviceClear)
-        {
-            await TryDeviceClearAsync();
-            throw;
-        }
+        if (_errorReportingInitialized || ErrorReporter is not { } reporter)
+            return;
+
+        reporter.Initialize(session);
+        _errorReportingInitialized = true;
     }
 
-    public async Task SendCommandAsync(string command)
+    private void CheckForErrors(GpibSession session, string command)
     {
-        try
-        {
-            await Transport.WriteAsync(Address, command);
-        }
-        catch (GpibException) when (ResyncWithDeviceClear)
-        {
-            await TryDeviceClearAsync();
-            throw;
-        }
+        if (ErrorReporter is not { } reporter)
+            return;
+
+        var errors = reporter.CheckAfterCommand(session);
+        if (errors.Count > 0)
+            throw new InstrumentErrorException(command, errors);
     }
 
-    private async Task TryDeviceClearAsync()
+    private void RecoverFromFailure(GpibSession session, string description, GpibException failure)
     {
         try
         {
-            await Transport.DeviceClearAsync(Address);
+            if (ResyncWithDeviceClear)
+                session.Clear();
+
+            if (ErrorReporter is { } reporter)
+            {
+                var errors = reporter.ReadErrors(session);
+                if (errors.Count > 0)
+                    throw new InstrumentErrorException(description, errors, failure);
+            }
         }
         catch (GpibException)
         {
-            // Best effort - the original failure is what gets reported.
+            // Recovery is best effort - the original failure is what gets reported.
         }
     }
 }

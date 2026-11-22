@@ -29,6 +29,11 @@ internal static partial class NativeGpib
     [LibraryImport(LibGpib)]
     public static partial int ibsic(int ud);
 
+    // int ibrsp(int ud, char *spr) - serial poll: reads the device's status byte over the bus
+    // management lines, outside the normal message (reply) queue.
+    [LibraryImport(LibGpib)]
+    public static partial int ibrsp(int ud, out byte statusByte);
+
     [LibraryImport(LibGpib)]
     public static partial int ibtmo(int ud, int timeout);
 
