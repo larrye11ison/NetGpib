@@ -32,6 +32,11 @@ public abstract class InstrumentDriverBase : IInstrumentDriver
     public Task<string> QueryAsync(string command) =>
         ExchangeAsync(command, s => s.Query(command));
 
+    // For queries that can legitimately take longer than the default bus timeout, e.g. a
+    // meter that only answers once its next measurement completes. Takes a GpibTimeout code.
+    protected Task<string> QueryAsync(string command, int timeoutCode) =>
+        ExchangeAsync(command, s => s.Query(command), timeoutCode);
+
     // Writes a command and, if this driver has an ErrorReporter, confirms the instrument
     // accepted it - throwing InstrumentErrorException with the instrument's own message if not.
     public Task SendCommandAsync(string command) =>
@@ -45,7 +50,8 @@ public abstract class InstrumentDriverBase : IInstrumentDriver
     // Runs a complete exchange in one GpibSession (exclusive bus access), with this driver's
     // error reporting and resync behaviour applied. Drivers with multi-step exchanges of their
     // own can call this directly.
-    protected Task<T> ExchangeAsync<T>(string description, Func<GpibSession, T> exchange) =>
+    protected Task<T> ExchangeAsync<T>(string description, Func<GpibSession, T> exchange,
+        int timeoutCode = GpibTimeout.T3s) =>
         Transport.ExecuteAsync(Address, s =>
         {
             try
@@ -60,7 +66,7 @@ public abstract class InstrumentDriverBase : IInstrumentDriver
                 RecoverFromFailure(s, description, ex);
                 throw;
             }
-        });
+        }, timeoutCode);
 
     private void EnsureErrorReportingInitialized(GpibSession session)
     {

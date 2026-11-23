@@ -1,0 +1,254 @@
+@inherits InstrumentControlsBase
+
+@*
+  The Fluke 45 can report its setup, so the card loads function, range, rate and the
+  secondary display from the meter. Readings are shown with the digits the meter sent
+  (its own display resolution), scaled with an SI prefix like its front panel.
+*@
+
+<div class="instrument-layout">
+    <div class="display-col">
+        <div class="lcd-stack">
+            <Readout Value="@_primary?.Text" Unit="@_primary?.Unit" Mode="@PrimaryAnnunciator" Live="@IsLive"
+                     Tick="@Stats.Frame" Rate="@Stats.Rate" Fault="@(_primary?.Fault == true)" />
+            @if (_state?.Secondary is { } sec)
+            {
+                <Readout Value="@_secondary?.Text" Unit="@_secondary?.Unit" Mode="@($"2ND · {FunctionLabel(sec)}")" Live="@IsLive"
+                         Tick="@Stats.Frame" ShowRate="false" Fault="@(_secondary?.Fault == true)" />
+            }
+        </div>
+        <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive" disabled="@(_state is null)">
+            @(IsLive ? "Stop" : "Run")
+        </button>
+        @if (_readError is not null)
+        {
+            <p class="inline-error">@_readError</p>
+        }
+    </div>
+
+    <div class="controls-col">
+        @if (_state is null)
+        {
+            <div class="control-row">
+                <button type="button" class="btn" disabled="@Busy" @onclick="RefreshStateAsync">State unknown - retry</button>
+            </div>
+        }
+        else
+        {
+            var state = _state;
+            <div class="control-row">
+                <span class="control-label">Function</span>
+                <Segmented TValue="Fluke45Function" Options="Functions" Label="FunctionLabel"
+                           Selected="f => f == state.Function" OnSelect="SetFunctionAsync"
+                           Disabled="Busy" AriaLabel="Function" />
+            </div>
+            <div class="control-row">
+                <span class="control-label">Range</span>
+                @if (Fluke45Ranges.HasRanges(state.Function))
+                {
+                    <Segmented TValue="Fluke45RangeOption?" Options="RangeOptions(state)" Label="RangeOptionLabel"
+                               Selected="r => r is null ? state.AutoRange : !state.AutoRange && r.Value.Code == state.RangeCode"
+                               OnSelect="SetRangeAsync" Disabled="Busy" AriaLabel="Range" />
+                }
+                else
+                {
+                    <span class="hint">Fixed range</span>
+                }
+            </div>
+            <div class="control-row">
+                <span class="control-label" title="Slow: 5 digits, 2.5 readings/s · Medium: 4½ digits, 5/s · Fast: 3½ digits, 20/s (display rates; GPIB readback is slower)">Rate</span>
+                <Segmented TValue="Fluke45Rate" Options="Rates" Label="RateLabel"
+                           Selected="r => r == state.Rate" OnSelect="SetRateAsync"
+                           Disabled="Busy" AriaLabel="Measurement rate" />
+            </div>
+            <div class="control-row">
+                <span class="control-label" title="Second measurement on the secondary display, from the same inputs. Not available with AC+DC or continuity.">Secondary display</span>
+                <Segmented TValue="Fluke45Function?" Options="SecondaryOptions" Label="SecondaryLabel"
+                           Selected="f => f == state.Secondary" OnSelect="SetSecondaryAsync"
+                           Disabled="@(Busy || !SecondaryAllowed(state.Function))" AriaLabel="Secondary display" />
+            </div>
+        }
+        @if (CommandError is not null)
+        {
+            <p class="inline-error">@CommandError</p>
+        }
+    </div>
+</div>
+
+<details class="advanced">
+    <summary>More settings</summary>
+    <div class="advanced-body">
+        @BusTools
+    </div>
+</details>
+
+@code {
+    [Parameter, EditorRequired] public Fluke45 Driver { get; set; } = default!;
+
+    private sealed record Shown(string Text, string Unit, bool Fault);
+
+    private static readonly Fluke45Function[] Functions = Enum.GetValues<Fluke45Function>();
+    private static readonly Fluke45Rate[] Rates = Enum.GetValues<Fluke45Rate>();
+    private static readonly Fluke45Function?[] SecondaryOptions =
+        [null, .. Fluke45.SecondaryFunctions.Select(f => (Fluke45Function?)f)];
+
+    private Fluke45State? _state;
+    private Shown? _primary;
+    private Shown? _secondary;
+    private string? _readError;
+
+    protected override Task OnInitializedAsync() => RefreshStateAsync();
+
+    private Task RefreshStateAsync() => RunCommandAsync(async () =>
+    {
+        await Driver.EnsureInternalTriggerAsync();
+        _state = await Driver.GetStateAsync();
+    });
+
+    private string PrimaryAnnunciator
+    {
+        get
+        {
+            if (_state is not { } s)
+                return "?";
+            var text = FunctionLabel(s.Function);
+            if (Fluke45Ranges.HasRanges(s.Function))
+                text += " · " + (s.AutoRange ? "AUTO" : RangeLabel(s) ?? "?");
+            return text + " · " + RateLabel(s.Rate).ToUpperInvariant();
+        }
+    }
+
+    private static string? RangeLabel(Fluke45State s) =>
+        Fluke45Ranges.For(s.Function, s.Rate).FirstOrDefault(r => r.Code == s.RangeCode).Label;
+
+    private static IEnumerable<Fluke45RangeOption?> RangeOptions(Fluke45State s) =>
+        [null, .. Fluke45Ranges.For(s.Function, s.Rate).Select(r => (Fluke45RangeOption?)r)];
+
+    private static string RangeOptionLabel(Fluke45RangeOption? r) => r?.Label ?? "Auto";
+
+    private static string SecondaryLabel(Fluke45Function? f) => f is { } v ? FunctionLabel(v) : "Off";
+
+    private static bool SecondaryAllowed(Fluke45Function primary) =>
+        primary is not (Fluke45Function.VoltsAcDc or Fluke45Function.AmpsAcDc or Fluke45Function.Continuity);
+
+    private static string FunctionLabel(Fluke45Function f) => f switch
+    {
+        Fluke45Function.VoltsDc => "DC V",
+        Fluke45Function.VoltsAc => "AC V",
+        Fluke45Function.VoltsAcDc => "AC+DC V",
+        Fluke45Function.AmpsDc => "DC A",
+        Fluke45Function.AmpsAc => "AC A",
+        Fluke45Function.AmpsAcDc => "AC+DC A",
+        Fluke45Function.Ohms => "Ω",
+        Fluke45Function.Frequency => "Hz",
+        Fluke45Function.Diode => "Diode",
+        Fluke45Function.Continuity => "Continuity",
+        _ => f.ToString(),
+    };
+
+    private static string RateLabel(Fluke45Rate r) => r switch
+    {
+        Fluke45Rate.Slow => "Slow",
+        Fluke45Rate.Fast => "Fast",
+        _ => "Medium",
+    };
+
+    private static string BaseUnit(Fluke45Function? f) => f switch
+    {
+        Fluke45Function.AmpsDc or Fluke45Function.AmpsAc or Fluke45Function.AmpsAcDc => "A",
+        Fluke45Function.Ohms => "Ω",
+        Fluke45Function.Frequency => "Hz",
+        null => "",
+        _ => "V",
+    };
+
+    private static Shown Format(Fluke45Reading r, Fluke45Function? function)
+    {
+        var unit = BaseUnit(function);
+        if (r.IsOverload)
+            return new Shown(r.Value < 0 ? "-OL" : "OL", unit, true);
+        if (r.IsUnderload)
+            return new Shown("UL", unit, true);
+
+        // The meter sends engineering notation, so the exponent maps straight onto a prefix.
+        string? prefix = r.Exponent switch
+        {
+            -9 => "n", -6 => "µ", -3 => "m", 0 => "", 3 => "k", 6 => "M", 9 => "G", _ => null,
+        };
+        return prefix is null
+            ? new Shown(r.Value.ToString("G6", System.Globalization.CultureInfo.InvariantCulture), unit, false)
+            : new Shown(r.Mantissa, prefix + unit, false);
+    }
+
+    // Changing function re-engages autorange on the meter. The secondary display may be
+    // cleared by an incompatible primary (AC+DC), so re-read it if it was on.
+    private Task SetFunctionAsync(Fluke45Function function) => RunCommandAsync(async () =>
+    {
+        await Driver.SetFunctionAsync(function);
+        var secondary = _state!.Secondary is null ? null : await Driver.GetSecondaryFunctionAsync();
+        _state = _state with { Function = function, AutoRange = true, Secondary = secondary };
+        _primary = null;
+    });
+
+    private Task SetRangeAsync(Fluke45RangeOption? range) => range is { } r
+        ? RunCommandAsync(() => Driver.SetRangeAsync(r.Code),
+            () => _state = _state! with { AutoRange = false, RangeCode = r.Code })
+        : RunCommandAsync(() => Driver.SetAutoRangeAsync(), () => _state = _state! with { AutoRange = true });
+
+    private Task SetRateAsync(Fluke45Rate rate) =>
+        RunCommandAsync(() => Driver.SetRateAsync(rate), () => _state = _state! with { Rate = rate });
+
+    private Task SetSecondaryAsync(Fluke45Function? function) =>
+        RunCommandAsync(() => Driver.SetSecondaryFunctionAsync(function), () =>
+        {
+            _state = _state! with { Secondary = function };
+            _secondary = null;
+        });
+
+    private void ToggleLive()
+    {
+        if (Reader.IsRunning)
+        {
+            StopLive();
+            return;
+        }
+
+        _readError = null;
+        StartLive(async ct =>
+        {
+            Fluke45Reading primary;
+            Fluke45Reading? secondary;
+            try
+            {
+                (primary, secondary) = await Driver.MeasureDisplaysAsync();
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                await InvokeAsync(() =>
+                {
+                    _readError = $"Read failed: {ex.Message}";
+                    StateHasChanged();
+                });
+                await Task.Delay(250, ct);
+                return;
+            }
+
+            if (ct.IsCancellationRequested)
+                return;
+
+            await InvokeAsync(() =>
+            {
+                var hadError = _readError is not null;
+                _primary = Format(primary, _state?.Function);
+                _secondary = secondary is { } s ? Format(s, _state?.Secondary) : null;
+                _readError = null;
+                var compact = $"{_primary.Text} {_primary.Unit}".TrimEnd();
+                if (_secondary is { } sec)
+                    compact += $" · {sec.Text} {sec.Unit}".TrimEnd();
+                RecordReading(compact, _primary.Fault);
+                if (hadError)
+                    StateHasChanged();
+            });
+        });
+    }
+}

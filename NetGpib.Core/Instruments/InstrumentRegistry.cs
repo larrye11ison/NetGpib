@@ -28,6 +28,14 @@ public static class InstrumentRegistry
             SupportsIdn = false,
             CreateDriver = (transport, pad) => new Keithley199(transport, pad),
         },
+        new InstrumentDefinition
+        {
+            Key = "fluke-45",
+            DisplayName = "Fluke 45 Dual Display Multimeter",
+            SupportsIdn = true,
+            IdnMatch = Fluke45.MatchesIdn,
+            CreateDriver = (transport, pad) => new Fluke45(transport, pad),
+        },
     };
 
     public static InstrumentDefinition? FindByKey(string key) =>
