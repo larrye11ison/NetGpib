@@ -42,7 +42,7 @@
         </div>
 
         <div class="control-row">
-            <span class="control-label" title="Current measurement range - sets readback resolution, not the output limit">Current range</span>
+            <span class="control-label" title="Current measurement range - sets readback resolution, not the output limit">I<sub class="label-sub">meas</sub> range</span>
             <Segmented TValue="Agilent66332aCurrentRange" Options="Ranges" Label="RangeLabel"
                        Selected="r => r == _range" OnSelect="SetRangeAsync"
                        Disabled="Busy" AriaLabel="Current measurement range" />
