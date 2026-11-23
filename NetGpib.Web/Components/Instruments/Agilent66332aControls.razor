@@ -41,13 +41,6 @@
             }
         </div>
 
-        <div class="control-row">
-            <span class="control-label" title="Current measurement range - sets readback resolution, not the output limit">I<sub class="label-sub">meas</sub> range</span>
-            <Segmented TValue="Agilent66332aCurrentRange" Options="Ranges" Label="RangeLabel"
-                       Selected="r => r == _range" OnSelect="SetRangeAsync"
-                       Disabled="Busy" AriaLabel="Current measurement range" />
-        </div>
-
         <form class="setpoint-form" @onsubmit="ApplySetpointsAsync">
             <label class="field">
                 <span class="field-label">Voltage</span>
@@ -66,6 +59,13 @@
             <button type="submit" class="btn btn-primary" disabled="@Busy">Apply</button>
         </form>
 
+        <div class="control-row">
+            <span class="control-label" title="Current measurement range - sets readback resolution, not the output limit. Auto is done by this app during readback (the instrument has no auto range over GPIB).">I<sub class="label-sub">meas</sub> range</span>
+            <Segmented TValue="RangeChoice" Options="RangeChoices" Label="RangeChoiceLabel"
+                       Selected="IsRangeChoiceSelected" OnSelect="SelectRangeAsync"
+                       Disabled="Busy" AriaLabel="Current measurement range" />
+        </div>
+
         @if (CommandError is not null)
         {
             <p class="inline-error">@CommandError</p>
@@ -83,12 +83,21 @@
 @code {
     [Parameter, EditorRequired] public Agilent66332A Driver { get; set; } = default!;
 
-    private static readonly Agilent66332aCurrentRange[] Ranges = Enum.GetValues<Agilent66332aCurrentRange>();
+    private enum RangeChoice { Auto, Low, High }
+
+    private static readonly RangeChoice[] RangeChoices = Enum.GetValues<RangeChoice>();
 
     // Readings at or above this on the low range are pinned at the range limit.
     private const double LowRangeSaturationAmps = 0.0205;
 
+    // App-side autorange thresholds (firmware A.01.03 has no AUTO over GPIB). Go up as soon
+    // as the low range reaches its 20 mA limit; come back down below 18 mA so a current
+    // sitting near the crossover doesn't flip ranges on every reading.
+    private const double AutoUpAmps = 0.0200;
+    private const double AutoDownAmps = 0.0180;
+
     private Agilent66332aCurrentRange? _range;
+    private bool _autoRange;
     private bool _currentSaturated;
     private bool? _output;
     private string? _voltageInput;
@@ -122,17 +131,62 @@
     private string CurrentUnit => IsLowRange ? "mA" : "A";
 
     private string CurrentAnnunciator =>
-        $"CURRENT · {(IsLowRange ? "20 mA RNG" : "5 A RNG")} · LIM {_setCurrentLabel ?? "?"}";
+        $"CURRENT · {(_autoRange ? "AUTO " : "")}{(_range is null ? "? RNG" : IsLowRange ? "20 mA RNG" : "5 A RNG")} · LIM {_setCurrentLabel ?? "?"}";
 
-    private static string RangeLabel(Agilent66332aCurrentRange r) =>
-        r == Agilent66332aCurrentRange.Low ? "20 mA" : "5 A";
+    private static string RangeChoiceLabel(RangeChoice c) => c switch
+    {
+        RangeChoice.Auto => "Auto",
+        RangeChoice.Low => "20 mA",
+        _ => "5 A",
+    };
 
-    private Task SetRangeAsync(Agilent66332aCurrentRange range) =>
-        RunCommandAsync(() => Driver.SetCurrentRangeAsync(range), () =>
+    private bool IsRangeChoiceSelected(RangeChoice c) => c switch
+    {
+        RangeChoice.Auto => _autoRange,
+        RangeChoice.Low => !_autoRange && _range == Agilent66332aCurrentRange.Low,
+        _ => !_autoRange && _range == Agilent66332aCurrentRange.High,
+    };
+
+    private Task SelectRangeAsync(RangeChoice choice)
+    {
+        if (choice == RangeChoice.Auto)
         {
-            _range = range;
-            _measuredCurrent = null; // previous reading was in the other range's units
+            // Start auto on the high range: it can't overload, and the first low reading
+            // drops it to 20 mA if that gives better resolution.
+            if (_range == Agilent66332aCurrentRange.High)
+            {
+                _autoRange = true;
+                return Task.CompletedTask;
+            }
+            return RunCommandAsync(() => Driver.SetCurrentRangeAsync(Agilent66332aCurrentRange.High), () =>
+            {
+                _autoRange = true;
+                ApplyRange(Agilent66332aCurrentRange.High);
+            });
+        }
+
+        var range = choice == RangeChoice.Low ? Agilent66332aCurrentRange.Low : Agilent66332aCurrentRange.High;
+        return RunCommandAsync(() => Driver.SetCurrentRangeAsync(range), () =>
+        {
+            _autoRange = false;
+            ApplyRange(range);
         });
+    }
+
+    private void ApplyRange(Agilent66332aCurrentRange range)
+    {
+        if (_range != range)
+            _measuredCurrent = null; // previous reading was in the other range's units
+        _range = range;
+    }
+
+    // Decides whether auto mode should change range after a reading; null = stay.
+    private Agilent66332aCurrentRange? AutoRangeTarget(double amps) => _range switch
+    {
+        Agilent66332aCurrentRange.Low when Math.Abs(amps) >= AutoUpAmps => Agilent66332aCurrentRange.High,
+        Agilent66332aCurrentRange.High when Math.Abs(amps) < AutoDownAmps => Agilent66332aCurrentRange.Low,
+        _ => null,
+    };
 
     // Low range: show mA with 0.1 µA resolution; high range: A with 0.1 mA resolution.
     private string FormatCurrent(double amps) => IsLowRange
@@ -194,6 +248,33 @@
 
             if (ct.IsCancellationRequested)
                 return;
+
+            // Auto range: switch and re-measure rather than show a reading taken on the
+            // wrong range (pinned at 20 mA, or coarse on the 5 A range). Skipped while a
+            // user command is in flight so the two don't fight over the range.
+            if (_autoRange && !Busy && AutoRangeTarget(amps) is { } target)
+            {
+                try
+                {
+                    await Driver.SetCurrentRangeAsync(target);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    await InvokeAsync(() =>
+                    {
+                        _readError = $"Auto range switch failed: {ex.Message}";
+                        StateHasChanged();
+                    });
+                    await Task.Delay(250, ct);
+                    return;
+                }
+                await InvokeAsync(() =>
+                {
+                    ApplyRange(target);
+                    StateHasChanged();
+                });
+                return;
+            }
 
             await InvokeAsync(() =>
             {
