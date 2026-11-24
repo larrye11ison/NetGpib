@@ -1,0 +1,224 @@
+@using System.Globalization
+@inject MeasurementLog Log
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+@*
+  One graph for every instrument on the page. Instruments are opt-in via the checklist;
+  units are given an axis each in the order they appear (first left, second right), so the
+  66332A's voltage goes left and current right.
+*@
+
+<section class="graph-panel">
+    <div class="graph-head">
+        <h2 class="section-label">Graph</h2>
+        <div class="graph-sources" role="group" aria-label="Instruments to plot">
+            @if (_sources.Count == 0)
+            {
+                <span class="hint">No instruments on this page.</span>
+            }
+            @foreach (var source in _sources)
+            {
+                <label class="graph-source @(source.Present ? "" : "is-absent")"
+                       title="@(source.Present ? source.Name : $"{source.Name} - not on this page; showing its recorded data")">
+                    <input type="checkbox" checked="@Log.Plotted.Contains(source.Address)"
+                           @onchange="e => TogglePlotted(source.Address, e.Value is true)" />
+                    <span>@ShortName(source.Name)</span>
+                    <span class="addr-chip">@source.Address</span>
+                </label>
+            }
+        </div>
+        <div class="graph-tools">
+            <span class="control-label" title="Older readings are discarded, not just scrolled out of view">Keep</span>
+            <Segmented TValue="TimeSpan?" Options="RetentionOptions" Label="RetentionLabel"
+                       Selected="r => r == Log.Retention" OnSelect="SetRetention" AriaLabel="Keep readings for" />
+            <button type="button" class="btn btn-sm" @onclick="Clear" title="Discard all recorded readings">Clear</button>
+        </div>
+    </div>
+
+    <div class="graph-body">
+        <div class="graph-canvas" @ref="_host"></div>
+        @if (_plotted.Count == 0)
+        {
+            <div class="graph-empty">
+                @(Log.Plotted.Count == 0
+                    ? "Tick an instrument above to plot its readings."
+                    : "No readings yet - press Run on a ticked instrument.")
+            </div>
+        }
+    </div>
+    @if (_unplotted.Count > 0)
+    {
+        <p class="hint">
+            Not plotted (only two vertical axes): @string.Join(", ", _unplotted.Select(s => $"{SeriesLabel(s)} ({s.Unit})")).
+            Untick an instrument to free an axis.
+        </p>
+    }
+    <p class="hint graph-help">Drag across the graph to zoom; double-click to zoom back out.</p>
+</section>
+
+@code {
+    private static readonly TimeSpan?[] RetentionOptions =
+    [
+        null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(100), TimeSpan.FromMinutes(1000),
+    ];
+
+    private ElementReference _host;
+    private IJSObjectReference? _module;
+    private IJSObjectReference? _graph;
+    private PeriodicTimer? _timer;
+
+    private IReadOnlyList<GraphSource> _sources = [];
+    private List<GraphSeries> _plotted = [];
+    private List<GraphSeries> _unplotted = [];
+    private string? _signature;
+    private readonly Dictionary<string, long> _sent = new();
+    private bool _resendAll;
+
+    protected override void OnInitialized()
+    {
+        Log.StructureChanged += OnStructureChanged;
+        Refresh();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+
+        _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/graph.js");
+        _graph = await _module.InvokeAsync<IJSObjectReference>("create", _host);
+        _timer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
+        _ = PumpAsync(_timer);
+    }
+
+    // Pushes new readings to the browser a few times a second - smooth enough to watch,
+    // without a round trip per reading.
+    private async Task PumpAsync(PeriodicTimer timer)
+    {
+        try
+        {
+            await SyncAsync();
+            while (await timer.WaitForNextTickAsync())
+                await InvokeAsync(SyncAsync);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void OnStructureChanged()
+    {
+        _resendAll = true;
+        _ = InvokeAsync(() =>
+        {
+            Refresh();
+            StateHasChanged();
+        });
+    }
+
+    // Works out which series are plotted and on which axis.
+    private void Refresh()
+    {
+        _sources = Log.Sources.Where(s => s.Present || Log.SeriesFor(s.Address).Count > 0).ToList();
+
+        var candidates = _sources
+            .Where(s => Log.Plotted.Contains(s.Address))
+            .SelectMany(s => Log.SeriesFor(s.Address).OrderBy(x => x.Order))
+            .ToList();
+
+        var axes = candidates.Select(s => s.Unit).Distinct().Take(2).ToList();
+        _plotted = candidates.Where(s => axes.Contains(s.Unit)).ToList();
+        _unplotted = candidates.Where(s => !axes.Contains(s.Unit)).ToList();
+    }
+
+    private async Task SyncAsync()
+    {
+        if (_graph is null)
+            return;
+
+        Log.TrimNow();
+        var retention = Log.Retention?.TotalSeconds;
+        var signature = string.Join(";", _plotted.Select(s => s.Key));
+
+        if (_resendAll || signature != _signature)
+        {
+            _resendAll = false;
+            _signature = signature;
+            _sent.Clear();
+            var axes = _plotted.Select(s => s.Unit).Distinct().ToList();
+            var defs = _plotted.Select(s => new
+            {
+                key = s.Key,
+                label = SeriesLabel(s),
+                unit = s.Unit,
+                color = s.Color,
+            }).ToList();
+            await _graph.InvokeVoidAsync("setSeries", defs, axes, Batch(), retention);
+            return;
+        }
+
+        var batch = Batch();
+        if (batch.Count > 0)
+            await _graph.InvokeVoidAsync("append", batch, retention);
+    }
+
+    // New points per plotted series since the last push.
+    private List<object> Batch()
+    {
+        var batch = new List<object>();
+        foreach (var s in _plotted)
+        {
+            var times = new List<double>();
+            var values = new List<double?>();
+            _sent[s.Key] = Log.CopySince(s, _sent.GetValueOrDefault(s.Key), times, values);
+            if (times.Count > 0)
+                batch.Add(new { key = s.Key, t = times, v = values });
+        }
+        return batch;
+    }
+
+    private void TogglePlotted(int address, bool plotted)
+    {
+        if (plotted)
+            Log.Plotted.Add(address);
+        else
+            Log.Plotted.Remove(address);
+        Refresh();
+    }
+
+    private void SetRetention(TimeSpan? retention) => Log.SetRetention(retention);
+
+    private void Clear() => Log.Clear();
+
+    // "Agilent 66332A DC Power Supply" -> "Agilent 66332A": brand and model are enough here.
+    private static string ShortName(string name) => string.Join(' ', name.Split(' ').Take(2));
+
+    private static string SeriesLabel(GraphSeries s) => $"{ShortName(s.Instrument)} {s.Channel}";
+
+    private static string RetentionLabel(TimeSpan? r) => r is { } t
+        ? t.TotalMinutes.ToString("0", CultureInfo.InvariantCulture) + " min"
+        : "All";
+
+    public async ValueTask DisposeAsync()
+    {
+        Log.StructureChanged -= OnStructureChanged;
+        _timer?.Dispose();
+        try
+        {
+            if (_graph is not null)
+            {
+                await _graph.InvokeVoidAsync("dispose");
+                await _graph.DisposeAsync();
+            }
+            if (_module is not null)
+                await _module.DisposeAsync();
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+}

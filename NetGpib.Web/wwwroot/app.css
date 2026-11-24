@@ -612,3 +612,48 @@ input[type=checkbox] { width: 1rem; height: 1rem; accent-color: var(--accent); m
     color: var(--danger);
 }
 .blazor-error-boundary::after { content: "An error has occurred."; }
+
+/* ---------- Graph ---------- */
+
+.btn.is-active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+
+.graph-panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 0.85rem 1rem 0.6rem;
+    margin-bottom: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    min-width: 0;
+}
+
+.graph-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.5rem; }
+.graph-sources { display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; flex: 1 1 auto; }
+.graph-source { display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; font-size: 0.9rem; }
+.graph-source input { margin: 0; accent-color: var(--accent); }
+.graph-source.is-absent { color: var(--muted); }
+.graph-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+
+.graph-body { position: relative; min-height: 220px; }
+.graph-canvas { width: 100%; min-width: 0; }
+.graph-empty {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-sm);
+}
+.graph-help { margin: 0; }
+
+/* uPlot chrome in the app's colours. */
+.graph-canvas .uplot { font-family: var(--font); color: var(--text); }
+.graph-canvas .u-legend { font-size: 0.85rem; color: var(--text); }
+.graph-canvas .u-legend .u-value { font-family: var(--mono); }
+.graph-canvas .u-legend .u-series > * { padding: 2px 4px; }
+.graph-canvas .u-select { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.graph-canvas .u-cursor-x, .graph-canvas .u-cursor-y { border-color: var(--faint) !important; }

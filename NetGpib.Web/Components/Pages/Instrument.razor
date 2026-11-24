@@ -1,11 +1,21 @@
 @page "/instrument/{Address:int}"
 @rendermode InteractiveServer
+@inject MeasurementLog Log
 
 <PageTitle>GPIB @Address · NetGpib</PageTitle>
 
 <div class="page-head">
     <a class="back-link" href="">← Bench</a>
+    <div class="toolbar">
+        <button type="button" class="btn @(Log.GraphVisible ? "is-active" : "")" aria-pressed="@(Log.GraphVisible ? "true" : "false")"
+                @onclick="() => Log.GraphVisible = !Log.GraphVisible">Graph</button>
+    </div>
 </div>
+
+@if (Log.GraphVisible)
+{
+    <GraphPanel />
+}
 
 <div class="single-instrument">
     <InstrumentPanel Address="@Address" Collapsed="false" AllowCollapse="false" />

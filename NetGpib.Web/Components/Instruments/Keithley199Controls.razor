@@ -131,6 +131,8 @@
         _ => "",
     };
 
+    protected override string PlotChannel => _function is { } f ? FunctionLabel(f) : "Reading";
+
     private string Annunciator
     {
         get

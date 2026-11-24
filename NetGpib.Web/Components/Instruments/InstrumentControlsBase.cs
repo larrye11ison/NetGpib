@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Components;
+using NetGpib.Web.Components.Graph;
 
 namespace NetGpib.Web.Components.Instruments;
 
@@ -10,6 +11,12 @@ public abstract class InstrumentControlsBase : ComponentBase, IDisposable
     // Device clear / raw command tools owned by the panel, rendered inside this surface's
     // "More settings" section so a card only ever has one disclosure.
     [Parameter] public RenderFragment? BusTools { get; set; }
+
+    // Identify this card's readings in the graph.
+    [Parameter] public int Address { get; set; }
+    [Parameter] public string? InstrumentName { get; set; }
+
+    [Inject] protected MeasurementLog Log { get; set; } = default!;
 
     protected readonly ContinuousReader Reader = new();
     protected readonly ReadingStats Stats = new();
@@ -51,6 +58,12 @@ public abstract class InstrumentControlsBase : ComponentBase, IDisposable
         Live.Publish(compactText, Stats.Frame, fault);
         StateHasChanged();
     }
+
+    // Records one channel's reading for the graph (every reading, unthrottled). value null =
+    // no number this time (overload etc.), drawn as a gap. Channel names should change with
+    // the measurement function ("DC V" vs "AC V") so different quantities never share a line.
+    protected void Plot(string channel, string unit, double? value) =>
+        Log.Record(Address, InstrumentName ?? $"GPIB {Address}", channel, unit, value);
 
     protected void StartLive(Func<CancellationToken, Task> iteration)
     {

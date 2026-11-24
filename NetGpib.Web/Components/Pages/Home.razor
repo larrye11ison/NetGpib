@@ -3,6 +3,7 @@
 @using NetGpib.Web.Components.Instruments
 @inject GpibBusScanner Scanner
 @inject BenchLayoutStore LayoutStore
+@inject MeasurementLog Log
 @rendermode InteractiveServer
 
 <PageTitle>Bench · NetGpib</PageTitle>
@@ -20,6 +21,9 @@
         <button type="button" class="btn btn-primary" @onclick="ScanAsync" disabled="@_scanning">
             @(_scanning ? "Scanning…" : "Rescan bus")
         </button>
+
+        <button type="button" class="btn @(Log.GraphVisible ? "is-active" : "")" aria-pressed="@(Log.GraphVisible ? "true" : "false")"
+                @onclick="() => Log.GraphVisible = !Log.GraphVisible">Graph</button>
 
         <div class="toolbar-group" role="group" aria-label="Layouts">
             @if (_layoutNames.Count > 0)
@@ -46,6 +50,11 @@
 @if (_scanError is not null)
 {
     <p class="banner banner-error">@_scanError</p>
+}
+
+@if (Log.GraphVisible)
+{
+    <GraphPanel />
 }
 
 @if (_results is null)

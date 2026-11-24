@@ -162,6 +162,8 @@
         _ => "V",
     };
 
+    private static double? PlotValue(Fluke45Reading r) => r.IsOverload || r.IsUnderload ? null : r.Value;
+
     private static Shown Format(Fluke45Reading r, Fluke45Function? function)
     {
         var unit = BaseUnit(function);
@@ -242,6 +244,12 @@
                 _primary = Format(primary, _state?.Function);
                 _secondary = secondary is { } s ? Format(s, _state?.Secondary) : null;
                 _readError = null;
+                if (_state is { } st)
+                {
+                    Plot(FunctionLabel(st.Function), BaseUnit(st.Function), PlotValue(primary));
+                    if (secondary is { } s2 && st.Secondary is { } secFn)
+                        Plot($"2nd {FunctionLabel(secFn)}", BaseUnit(secFn), PlotValue(s2));
+                }
                 var compact = $"{_primary.Text} {_primary.Unit}".TrimEnd();
                 if (_secondary is { } sec)
                     compact += $" · {sec.Text} {sec.Unit}".TrimEnd();

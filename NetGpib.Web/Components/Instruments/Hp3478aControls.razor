@@ -111,6 +111,8 @@
         _ => "Ω",
     };
 
+    protected override string PlotChannel => _function is { } f ? FunctionLabel(f) : "Reading";
+
     private string Annunciator => _function is { } f
         ? FunctionLabel(f) + (_range is { } r ? " · " + (r.RangeCode is null ? "AUTO" : r.Label) : "")
         : "FUNCTION NOT SET";

@@ -3,6 +3,8 @@
 @inject GpibBusScanner Scanner
 @inject GpibTransport Transport
 @inject InstrumentConfirmationTracker ConfirmationTracker
+@inject MeasurementLog Log
+@implements IDisposable
 
 <article class="instrument-card @(Collapsed ? "is-collapsed" : "")">
     @* Only the header is draggable (on the bench), so text in inputs inside the card body can
@@ -85,16 +87,16 @@
                 @switch (_driver)
                 {
                     case Hp3478A hp:
-                        <Hp3478aControls Driver="hp" Live="_live" BusTools="BusTools" />
+                        <Hp3478aControls Driver="hp" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;
                     case Keithley199 kei:
-                        <Keithley199Controls Driver="kei" Live="_live" BusTools="BusTools" />
+                        <Keithley199Controls Driver="kei" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;
                     case Fluke45 fluke:
-                        <Fluke45Controls Driver="fluke" Live="_live" BusTools="BusTools" />
+                        <Fluke45Controls Driver="fluke" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;
                     case Agilent66332A psu:
-                        <Agilent66332aControls Driver="psu" Live="_live" BusTools="BusTools" />
+                        <Agilent66332aControls Driver="psu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;
                     default:
                         <div class="advanced-body">@BusTools</div>
@@ -136,6 +138,12 @@
         _driver = _discovered.DefinitionKey is { } key
             ? InstrumentRegistry.FindByKey(key)?.CreateDriver(Transport, Address)
             : null;
+
+        // List it in the graph's checklist (once it's a known instrument with a control surface).
+        if (_driver is not null)
+            Log.RegisterSource(Address, _discovered.DisplayName ?? $"GPIB {Address}");
+        else
+            Log.UnregisterSource(Address);
     }
 
     private RenderFragment StatusBadge => __builder =>
@@ -227,6 +235,8 @@
         ConfirmationTracker.Confirm(Address);
         _reassignTo = string.Empty;
     }
+
+    public void Dispose() => Log.UnregisterSource(Address);
 
     private void Confirm() => ConfirmationTracker.Confirm(Address);
 

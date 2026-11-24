@@ -15,6 +15,8 @@ builder.Services.AddSingleton(_ => new InstrumentAssignmentStore(
     Path.Combine(builder.Environment.ContentRootPath, "instrument-assignments.json")));
 builder.Services.AddSingleton<GpibBusScanner>();
 builder.Services.AddSingleton<InstrumentConfirmationTracker>();
+// Per browser session (circuit): the readings the graph shows.
+builder.Services.AddScoped<NetGpib.Web.Components.Graph.MeasurementLog>();
 builder.Services.AddSingleton(_ => new BenchLayoutStore(
     Path.Combine(builder.Environment.ContentRootPath, "bench-layout.json")));
 

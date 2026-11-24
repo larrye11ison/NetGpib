@@ -281,6 +281,10 @@
                 _measuredVoltage = volts.ToString("F3", CultureInfo.InvariantCulture);
                 _measuredCurrent = FormatCurrent(amps);
                 _currentSaturated = IsLowRange && Math.Abs(amps) >= LowRangeSaturationAmps;
+                // Graphed in amps whatever the range; a reading pinned at the low range's
+                // limit isn't a real value, so it's a gap.
+                Plot("Voltage", "V", volts);
+                Plot("Current", "A", _currentSaturated ? null : amps);
                 var hadError = _readError is not null;
                 _readError = null;
                 RecordReading($"{_measuredVoltage} V · {_measuredCurrent} {CurrentUnit}");

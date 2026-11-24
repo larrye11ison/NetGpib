@@ -16,6 +16,9 @@ public abstract class MeterControlsBase : InstrumentControlsBase
     // Base unit for the selected function ("V", "A", "Ω"), or empty if not yet known.
     protected abstract string Unit { get; }
 
+    // Graph channel name: should change with the measurement function (e.g. "DC V", "AC V").
+    protected abstract string PlotChannel { get; }
+
     protected void ToggleLive()
     {
         if (Reader.IsRunning)
@@ -29,10 +32,11 @@ public abstract class MeterControlsBase : InstrumentControlsBase
         {
             string text;
             bool overload;
+            double? value = null;
             try
             {
-                var value = await Meter.MeasureAsync();
-                text = ReadingFormat.Fixed(value, SignificantDigits);
+                value = await Meter.MeasureAsync();
+                text = ReadingFormat.Fixed(value.Value, SignificantDigits);
                 overload = false;
             }
             catch (MultimeterOverloadException)
@@ -60,6 +64,7 @@ public abstract class MeterControlsBase : InstrumentControlsBase
                 Reading = text;
                 Overload = overload;
                 ReadError = null;
+                Plot(PlotChannel, Unit, value);
                 RecordReading(overload ? text : $"{text} {Unit}".TrimEnd(), overload);
                 if (hadError)
                     StateHasChanged(); // make sure a cleared error disappears even if throttled
