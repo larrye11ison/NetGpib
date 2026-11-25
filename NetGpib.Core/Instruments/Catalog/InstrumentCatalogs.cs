@@ -1,0 +1,350 @@
+using System.Globalization;
+using UnitsNet;
+
+namespace NetGpib.Core.Instruments.Catalog;
+
+// The catalog for each supported instrument: the commands a programme can send before a phase
+// and the measurements it can take. Kept next to each other so the four read alike.
+public static class InstrumentCatalogs
+{
+    // ---------------------------------------------------------------- Agilent 66332A
+
+    public static InstrumentCatalog ForAgilent66332A { get; } = new(
+    [
+        new InstrumentCommand
+        {
+            Key = "output",
+            Label = "Output on/off",
+            Parameters = [Toggle("on", "Output on")],
+            Execute = (d, a, _) => Psu(d).SetOutputEnabledAsync(a.Toggle("on")),
+        },
+        new InstrumentCommand
+        {
+            Key = "voltage",
+            Label = "Set voltage",
+            Parameters = [Number("volts", "Voltage", "V", 0, 20.475, "0")],
+            Execute = (d, a, _) => Psu(d).SetVoltageAsync(ElectricPotential.FromVolts(a.Number("volts"))),
+        },
+        new InstrumentCommand
+        {
+            Key = "current",
+            Label = "Set current limit",
+            Parameters = [Number("amps", "Current limit", "A", 0, 5.1188, "0.1")],
+            Execute = (d, a, _) => Psu(d).SetCurrentAsync(ElectricCurrent.FromAmperes(a.Number("amps"))),
+        },
+        new InstrumentCommand
+        {
+            Key = "current-range",
+            Label = "Current measurement range",
+            Help = "Readback resolution only; the low range saturates above about 20 mA.",
+            Parameters =
+            [
+                Choice("range", "Range", _ =>
+                [
+                    new(nameof(Agilent66332aCurrentRange.Low), "20 mA"),
+                    new(nameof(Agilent66332aCurrentRange.High), "5 A"),
+                ], nameof(Agilent66332aCurrentRange.High)),
+            ],
+            Execute = (d, a, _) => Psu(d).SetCurrentRangeAsync(a.Enum<Agilent66332aCurrentRange>("range")),
+        },
+    ],
+    [
+        new InstrumentMeasurement
+        {
+            Key = "voltage",
+            Label = "Voltage",
+            Unit = "V",
+            Read = async d => (await Psu(d).MeasureVoltageAsync()).Volts,
+        },
+        new InstrumentMeasurement
+        {
+            Key = "current",
+            Label = "Current",
+            Unit = "A",
+            Read = async d => (await Psu(d).MeasureCurrentAsync()).Amperes,
+        },
+    ]);
+
+    private static Agilent66332A Psu(IInstrumentDriver d) => (Agilent66332A)d;
+
+    // ---------------------------------------------------------------- Fluke 45
+
+    public static InstrumentCatalog ForFluke45 { get; } = new(
+    [
+        new InstrumentCommand
+        {
+            Key = "configure",
+            Label = "Function, rate and range",
+            Help = "Primary display. Range codes depend on the rate (slow has different full scales).",
+            Parameters =
+            [
+                Choice("function", "Function", _ => ParameterChoice.FromEnum<Fluke45Function>(FlukeFunctionLabel),
+                    nameof(Fluke45Function.VoltsDc)),
+                Choice("rate", "Rate", _ => ParameterChoice.FromEnum<Fluke45Rate>(r => r.ToString()),
+                    nameof(Fluke45Rate.Medium)),
+                Choice("range", "Range", a =>
+                {
+                    var function = a.Enum<Fluke45Function>("function");
+                    if (!Fluke45Ranges.HasRanges(function))
+                        return [new("fixed", "Fixed")];
+                    return
+                    [
+                        new("auto", "Auto"),
+                        .. Fluke45Ranges.For(function, a.Enum<Fluke45Rate>("rate"))
+                            .Select(r => new ParameterChoice(r.Code.ToString(CultureInfo.InvariantCulture), r.Label)),
+                    ];
+                }, "auto"),
+            ],
+            Execute = async (d, a, _) =>
+            {
+                var fluke = (Fluke45)d;
+                var function = a.Enum<Fluke45Function>("function");
+                await fluke.SetFunctionAsync(function); // re-engages autorange
+                await fluke.SetRateAsync(a.Enum<Fluke45Rate>("rate"));
+                if (Fluke45Ranges.HasRanges(function) && a["range"] != "auto")
+                    await fluke.SetRangeAsync(a.Integer("range"));
+            },
+        },
+        new InstrumentCommand
+        {
+            Key = "secondary",
+            Label = "Secondary display",
+            Help = "Not available with AC+DC or continuity on the primary display.",
+            Parameters =
+            [
+                Choice("function", "Function", _ =>
+                [
+                    new("off", "Off"),
+                    .. Fluke45.SecondaryFunctions.Select(f => new ParameterChoice(f.ToString(), FlukeFunctionLabel(f))),
+                ], "off"),
+            ],
+            Execute = (d, a, _) => ((Fluke45)d).SetSecondaryFunctionAsync(
+                a["function"] == "off" ? null : a.Enum<Fluke45Function>("function")),
+        },
+    ],
+    [
+        new InstrumentMeasurement
+        {
+            Key = "primary",
+            Label = "Primary display",
+            Read = async d => FlukeValue((await ((Fluke45)d).MeasureDisplaysAsync()).Primary),
+        },
+        new InstrumentMeasurement
+        {
+            Key = "secondary",
+            Label = "Secondary display",
+            Read = async d => (await ((Fluke45)d).MeasureDisplaysAsync()).Secondary is { } s
+                ? FlukeValue(s)
+                : throw new InvalidOperationException("The secondary display is off."),
+        },
+    ],
+    prepare: d => ((Fluke45)d).EnsureInternalTriggerAsync());
+
+    private static double? FlukeValue(Fluke45Reading r) => r.IsOverload || r.IsUnderload ? null : r.Value;
+
+    public static string FlukeFunctionLabel(Fluke45Function f) => f switch
+    {
+        Fluke45Function.VoltsDc => "DC V",
+        Fluke45Function.VoltsAc => "AC V",
+        Fluke45Function.VoltsAcDc => "AC+DC V",
+        Fluke45Function.AmpsDc => "DC A",
+        Fluke45Function.AmpsAc => "AC A",
+        Fluke45Function.AmpsAcDc => "AC+DC A",
+        Fluke45Function.Ohms => "Ω",
+        Fluke45Function.Frequency => "Hz",
+        Fluke45Function.Diode => "Diode",
+        Fluke45Function.Continuity => "Continuity",
+        _ => f.ToString(),
+    };
+
+    // ---------------------------------------------------------------- HP 3478A
+
+    public static InstrumentCatalog ForHp3478A { get; } = new(
+    [
+        new InstrumentCommand
+        {
+            Key = "configure",
+            Label = "Function and range",
+            Parameters =
+            [
+                Choice("function", "Function", _ => ParameterChoice.FromEnum<Hp3478aFunction>(HpFunctionLabel),
+                    nameof(Hp3478aFunction.DcVoltage)),
+                Choice("range", "Range", a => Hp3478aRanges.For(a.Enum<Hp3478aFunction>("function"))
+                    .Select(r => new ParameterChoice(r.RangeCode?.ToString(CultureInfo.InvariantCulture) ?? "auto", r.Label))
+                    .ToList(), "auto"),
+            ],
+            Execute = async (d, a, _) =>
+            {
+                var hp = (Hp3478A)d;
+                await hp.SetFunctionAsync(a.Enum<Hp3478aFunction>("function")); // also selects autorange
+                if (a["range"] != "auto")
+                    await hp.SetRangeAsync(a.Integer("range"));
+            },
+        },
+        new InstrumentCommand
+        {
+            Key = "digits",
+            Label = "Resolution",
+            Parameters =
+            [
+                Choice("digits", "Digits", _ =>
+                [
+                    new(nameof(Hp3478aDigits.ThreeAndHalf), "3½"),
+                    new(nameof(Hp3478aDigits.FourAndHalf), "4½"),
+                    new(nameof(Hp3478aDigits.FiveAndHalf), "5½"),
+                ], nameof(Hp3478aDigits.FiveAndHalf)),
+            ],
+            Execute = (d, a, _) => ((Hp3478A)d).SetDigitsAsync(a.Enum<Hp3478aDigits>("digits")),
+        },
+        new InstrumentCommand
+        {
+            Key = "autozero",
+            Label = "Autozero",
+            Parameters = [Toggle("on", "Autozero on", "true")],
+            Execute = (d, a, _) => ((Hp3478A)d).SetAutozeroAsync(a.Toggle("on")),
+        },
+        new InstrumentCommand
+        {
+            Key = "display",
+            Label = "Display text",
+            Help = "Leave empty to go back to the normal reading display.",
+            Parameters = [new ParameterDefinition { Key = "text", Label = "Text", Kind = ParameterKind.Text }],
+            Execute = (d, a, _) => ((Hp3478A)d).SetDisplayTextAsync(a.Text("text")),
+        },
+    ],
+    [
+        new InstrumentMeasurement { Key = "reading", Label = "Reading", Read = ReadMeter },
+    ],
+    // Readings are taken by just reading the meter, which only answers on internal trigger.
+    prepare: d => ((Hp3478A)d).SetTriggerAsync(Hp3478aTrigger.Internal));
+
+    private static string HpFunctionLabel(Hp3478aFunction f) => f switch
+    {
+        Hp3478aFunction.DcVoltage => "DC V",
+        Hp3478aFunction.AcVoltage => "AC V",
+        Hp3478aFunction.Resistance2Wire => "Ω 2-wire",
+        Hp3478aFunction.Resistance4Wire => "Ω 4-wire",
+        Hp3478aFunction.DcCurrent => "DC A",
+        Hp3478aFunction.AcCurrent => "AC A",
+        Hp3478aFunction.ExtendedOhms => "Extended Ω",
+        _ => f.ToString(),
+    };
+
+    // ---------------------------------------------------------------- Keithley 199
+
+    public static InstrumentCatalog ForKeithley199 { get; } = new(
+    [
+        new InstrumentCommand
+        {
+            Key = "configure",
+            Label = "Function and range",
+            Parameters =
+            [
+                Choice("function", "Function", _ => ParameterChoice.FromEnum<Keithley199Function>(KeithleyFunctionLabel),
+                    nameof(Keithley199Function.DcVoltage)),
+                Choice("range", "Range", a => Keithley199Ranges.For(a.Enum<Keithley199Function>("function"))
+                    .Select(r => new ParameterChoice(r.RangeCode.ToString(CultureInfo.InvariantCulture), r.Label))
+                    .ToList(), "0"),
+            ],
+            Execute = async (d, a, _) =>
+            {
+                var k = (Keithley199)d;
+                await k.SetFunctionAsync(a.Enum<Keithley199Function>("function")); // also selects autorange
+                if (a.Integer("range") != 0)
+                    await k.SetRangeAsync(a.Integer("range"));
+            },
+        },
+        new InstrumentCommand
+        {
+            Key = "rate",
+            Label = "Integration rate",
+            Parameters =
+            [
+                Choice("rate", "Rate", _ =>
+                [
+                    new(nameof(Keithley199Rate.FourAndHalfDigitFast), "4½ digits, fast"),
+                    new(nameof(Keithley199Rate.FiveAndHalfDigitLineCycle), "5½ digits, line cycle"),
+                ], nameof(Keithley199Rate.FiveAndHalfDigitLineCycle)),
+            ],
+            Execute = (d, a, _) => ((Keithley199)d).SetRateAsync(a.Enum<Keithley199Rate>("rate")),
+        },
+        new InstrumentCommand
+        {
+            Key = "filter",
+            Label = "Filter",
+            Parameters =
+            [
+                Choice("filter", "Filter", _ =>
+                [
+                    new(nameof(Keithley199Filter.Off), "Off"),
+                    new(nameof(Keithley199Filter.Internal), "Internal"),
+                    new(nameof(Keithley199Filter.FrontPanel), "Front panel"),
+                ], nameof(Keithley199Filter.Off)),
+            ],
+            Execute = (d, a, _) => ((Keithley199)d).SetFilterAsync(a.Enum<Keithley199Filter>("filter")),
+        },
+        new InstrumentCommand
+        {
+            Key = "zero",
+            Label = "Zero",
+            Parameters = [Toggle("on", "Zero on")],
+            Execute = (d, a, _) => ((Keithley199)d).SetZeroAsync(a.Toggle("on")),
+        },
+        new InstrumentCommand
+        {
+            Key = "scanner",
+            Label = "Scanner channel",
+            Help = "Model 1992 scanner card: closing a channel opens the one closed before.",
+            Parameters =
+            [
+                Choice("channel", "Channel", _ =>
+                [
+                    new("0", "All open"),
+                    .. Enumerable.Range(1, 8).Select(i => new ParameterChoice(i.ToString(CultureInfo.InvariantCulture), $"Close {i}")),
+                ], "0"),
+            ],
+            Execute = (d, a, _) => a.Integer("channel") is var ch and > 0
+                ? ((Keithley199)d).CloseChannelAsync(ch)
+                : ((Keithley199)d).OpenAllChannelsAsync(),
+        },
+    ],
+    [
+        new InstrumentMeasurement { Key = "reading", Label = "Reading", Read = ReadMeter },
+    ]);
+
+    private static string KeithleyFunctionLabel(Keithley199Function f) => f switch
+    {
+        Keithley199Function.DcVoltage => "DC V",
+        Keithley199Function.AcVoltage => "AC V",
+        Keithley199Function.Resistance => "Ω",
+        Keithley199Function.DcCurrent => "DC A",
+        Keithley199Function.AcCurrent => "AC A",
+        Keithley199Function.AcVoltageDb => "AC V dB",
+        Keithley199Function.AcCurrentDb => "AC A dB",
+        _ => f.ToString(),
+    };
+
+    // ---------------------------------------------------------------- shared
+
+    private static async Task<double?> ReadMeter(IInstrumentDriver d)
+    {
+        try
+        {
+            return await ((IMultimeter)d).MeasureAsync();
+        }
+        catch (MultimeterOverloadException)
+        {
+            return null;
+        }
+    }
+
+    private static ParameterDefinition Number(string key, string label, string unit, double min, double max, string @default) =>
+        new() { Key = key, Label = label, Kind = ParameterKind.Number, Unit = unit, Min = min, Max = max, Default = @default };
+
+    private static ParameterDefinition Toggle(string key, string label, string @default = "false") =>
+        new() { Key = key, Label = label, Kind = ParameterKind.Toggle, Default = @default };
+
+    private static ParameterDefinition Choice(string key, string label,
+        Func<ArgumentValues, IReadOnlyList<ParameterChoice>> choices, string @default) =>
+        new() { Key = key, Label = label, Kind = ParameterKind.Choice, Choices = choices, Default = @default };
+}

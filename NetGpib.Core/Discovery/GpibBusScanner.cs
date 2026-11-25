@@ -7,6 +7,7 @@ public sealed class GpibBusScanner
 {
     private readonly GpibTransport _transport;
     private readonly InstrumentAssignmentStore _assignments;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, DiscoveredInstrument> _known = new();
 
     public GpibBusScanner(GpibTransport transport, InstrumentAssignmentStore assignments)
     {
@@ -36,12 +37,27 @@ public sealed class GpibBusScanner
             results.Add(await ClassifyAsync(pad).ConfigureAwait(false));
         }
 
+        foreach (var gone in _known.Keys.Except(results.Select(r => r.Address)))
+            _known.TryRemove(gone, out _);
+
         return results;
     }
 
     // Public so a per-instrument detail page can look up/refresh a single address without
     // re-scanning the whole bus.
+    // What the last scan (and any classification since) found, by address. Lets pages that
+    // only need to *pick* an instrument, like the programme editor, avoid touching the bus.
+    public IReadOnlyList<DiscoveredInstrument> KnownInstruments =>
+        _known.Values.OrderBy(i => i.Address).ToList();
+
     public async Task<DiscoveredInstrument> ClassifyAsync(int pad)
+    {
+        var result = await ClassifyCoreAsync(pad).ConfigureAwait(false);
+        _known[pad] = result;
+        return result;
+    }
+
+    private async Task<DiscoveredInstrument> ClassifyCoreAsync(int pad)
     {
         var savedKey = _assignments.GetAssignment(pad);
         var savedDefinition = savedKey is not null ? InstrumentRegistry.FindByKey(savedKey) : null;

@@ -1,0 +1,105 @@
+@* One command sent before a phase: choose the instrument (or the programme itself, for Wait),
+   then one of its commands, then that command's parameters. *@
+
+<div class="step-row">
+    <span class="step-num">@Number</span>
+    <div class="step-fields">
+        <label class="field field-compact">
+            <span class="field-label">Instrument</span>
+            <select value="@TargetValue" @onchange="SetTargetAsync">
+                <option value="">Choose…</option>
+                @foreach (var instrument in Instruments)
+                {
+                    <option value="@instrument.Address">@instrument.ShortLabel</option>
+                }
+                <option value="@ProgrammeTarget">Programme (wait)</option>
+            </select>
+        </label>
+        @if (TargetValue != "")
+        {
+            <label class="field field-compact">
+                <span class="field-label">Command</span>
+                <select value="@Step.CommandKey" @onchange="SetCommandAsync">
+                    @if (Command is null)
+                    {
+                        <option value="">Choose…</option>
+                    }
+                    @foreach (var command in Catalog.Commands)
+                    {
+                        <option value="@command.Key">@command.Label</option>
+                    }
+                </select>
+            </label>
+        }
+        @if (Command is { } cmd)
+        {
+            var args = cmd.Arguments(Step.Arguments);
+            foreach (var p in cmd.Parameters)
+            {
+                <ParameterInput Definition="p" Values="Step.Arguments" Args="args" Compact="true" OnChanged="OnChanged" />
+            }
+            @if (cmd.Help is not null)
+            {
+                <span class="hint step-help">@cmd.Help</span>
+            }
+        }
+    </div>
+    <div class="row-actions">
+        <button type="button" class="icon-btn" title="Move up" aria-label="Move up" disabled="@(!CanMoveUp)" @onclick="() => OnMove.InvokeAsync(-1)">↑</button>
+        <button type="button" class="icon-btn" title="Move down" aria-label="Move down" disabled="@(!CanMoveDown)" @onclick="() => OnMove.InvokeAsync(1)">↓</button>
+        <button type="button" class="icon-btn" title="Remove" aria-label="Remove command" @onclick="OnRemove">✕</button>
+    </div>
+</div>
+
+@code {
+    private const string ProgrammeTarget = "programme";
+
+    [Parameter, EditorRequired] public CommandStep Step { get; set; } = default!;
+    [Parameter, EditorRequired] public IReadOnlyList<InstrumentRef> Instruments { get; set; } = default!;
+    [Parameter] public int Number { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+    [Parameter] public EventCallback OnRemove { get; set; }
+    [Parameter] public bool CanMoveUp { get; set; }
+    [Parameter] public bool CanMoveDown { get; set; }
+    [Parameter] public EventCallback<int> OnMove { get; set; }
+
+    // Instrument null means "the programme" once a command is chosen, "nothing yet" before.
+    private string TargetValue => Step.Instrument is { } i
+        ? i.Address.ToString()
+        : Step.CommandKey == "" ? "" : ProgrammeTarget;
+
+    private InstrumentCatalog Catalog => ProgrammeCommands.For(Step.Instrument);
+
+    private InstrumentCommand? Command => Catalog.FindCommand(Step.CommandKey);
+
+    private async Task SetTargetAsync(ChangeEventArgs e)
+    {
+        var value = e.Value as string ?? "";
+        Step.Arguments.Clear();
+        if (value == ProgrammeTarget)
+        {
+            Step.Instrument = null;
+            SelectCommand(ProgrammeCommands.Catalog.Commands[0].Key);
+        }
+        else
+        {
+            Step.Instrument = int.TryParse(value, out var address) ? Instruments.FirstOrDefault(i => i.Address == address) : null;
+            Step.CommandKey = "";
+        }
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task SetCommandAsync(ChangeEventArgs e)
+    {
+        Step.Arguments.Clear();
+        SelectCommand(e.Value as string ?? "");
+        await OnChanged.InvokeAsync();
+    }
+
+    private void SelectCommand(string key)
+    {
+        Step.CommandKey = key;
+        if (Catalog.FindCommand(key) is { } command)
+            ArgumentValues.Normalize(command.Parameters, Step.Arguments);
+    }
+}

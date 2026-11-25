@@ -1,0 +1,221 @@
+@page "/programmes"
+@inject ProgrammeStore Store
+@inject ProgrammeRunner Runner
+@inject NavigationManager Nav
+@implements IDisposable
+@rendermode InteractiveServer
+
+<PageTitle>Programmes · NetGpib</PageTitle>
+
+<div class="page-head">
+    <div class="page-title">
+        <h1>Programmes</h1>
+        <span class="muted">Automated tests built from the instruments on the bus</span>
+    </div>
+</div>
+
+@if (_error.Count > 0)
+{
+    <div class="banner banner-error">
+        <strong>Couldn't start:</strong>
+        <ul class="problem-list">
+            @foreach (var p in _error)
+            {
+                <li>@p</li>
+            }
+        </ul>
+    </div>
+}
+
+@if (Runner.Active is { } active)
+{
+    var phase = active.CurrentPhase;
+    <a class="active-run" href="programmes/runs/@active.Id">
+        <span class="run-pulse" aria-hidden="true"></span>
+        <span class="active-run-text">
+            <strong>@active.Definition.Name</strong>
+            <span class="muted">
+                @(phase is null ? "Starting…" : $"Phase {phase.Index + 1} of {active.TotalPhases}: {phase.Name}")
+                @if (phase?.Status is { } status)
+                {
+                    <text> · @status</text>
+                }
+            </span>
+        </span>
+        <span class="btn btn-sm">Open</span>
+    </a>
+}
+
+<section class="programme-section">
+    <h2 class="section-label">New programme</h2>
+    <div class="template-grid">
+        @foreach (var t in ProgrammeTemplates.All)
+        {
+            <a class="template-card" href="programmes/new/@t.Key">
+                <strong>@t.DisplayName</strong>
+                <span class="muted">@t.Description</span>
+                <span class="template-phases">@string.Join(" · ", t.PhaseTypes.Select(p => p.DisplayName)) phases</span>
+            </a>
+        }
+    </div>
+</section>
+
+<section class="programme-section">
+    <h2 class="section-label">Saved programmes</h2>
+    @if (_saved.Count == 0)
+    {
+        <div class="empty-state">Nothing saved yet. Start from one of the programme types above.</div>
+    }
+    else
+    {
+        <div class="programme-list">
+            @foreach (var p in _saved)
+            {
+                var programme = p;
+                var template = ProgrammeTemplates.Find(p.TemplateKey);
+                <article class="programme-row">
+                    <div class="programme-main">
+                        <a class="programme-name" href="programmes/edit/@p.Id">@p.Name</a>
+                        <span class="badge badge-neutral">@(template?.DisplayName ?? p.TemplateKey)</span>
+                        @if (!string.IsNullOrWhiteSpace(p.Description))
+                        {
+                            <p class="programme-desc">@p.Description</p>
+                        }
+                        <span class="hint">
+                            @string.Join(" → ", p.Phases.Where(ph => ph.Enabled).Select(ph => ph.Name))
+                            · @string.Join(", ", p.UsedInstruments().OrderBy(i => i.Address).Select(i => i.ShortLabel))
+                            · saved @p.Modified.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                        </span>
+                    </div>
+                    <div class="row-actions">
+                        @if (_confirmDelete == p.Id)
+                        {
+                            <span class="hint">Delete?</span>
+                            <button type="button" class="btn btn-sm btn-stop" @onclick="() => DeleteAsync(programme.Id)">Delete</button>
+                            <button type="button" class="btn btn-sm btn-ghost" @onclick="() => _confirmDelete = null">Cancel</button>
+                        }
+                        else
+                        {
+                            <a class="btn btn-sm" href="programmes/edit/@p.Id">Edit</a>
+                            <button type="button" class="btn btn-sm" @onclick="() => DuplicateAsync(programme)">Duplicate</button>
+                            <button type="button" class="btn btn-sm btn-ghost" @onclick="() => _confirmDelete = programme.Id">Delete</button>
+                            <button type="button" class="btn btn-sm btn-primary" disabled="@(Runner.Active is not null || _starting)"
+                                    title="@(Runner.Active is not null ? "Another programme is running" : "Start this programme")"
+                                    @onclick="() => RunAsync(programme)">Run</button>
+                        }
+                    </div>
+                </article>
+            }
+        </div>
+    }
+</section>
+
+@if (Runner.Runs.Count > 0)
+{
+    <section class="programme-section">
+        <h2 class="section-label">Runs since the app started</h2>
+        <div class="programme-list">
+            @foreach (var run in Runner.Runs)
+            {
+                <a class="programme-row run-row" href="programmes/runs/@run.Id">
+                    <div class="programme-main">
+                        <span class="programme-name">@run.Definition.Name</span>
+                        <RunStateBadge State="run.State" />
+                        <span class="hint">
+                            @run.StartedAt.ToString("yyyy-MM-dd HH:mm")
+                            · @Fmt.Duration((run.EndedAt ?? DateTimeOffset.Now) - run.StartedAt)
+                            · @run.Phases.Count of @run.TotalPhases phases
+                            @if (run.Error is not null)
+                            {
+                                <text> · @run.Error</text>
+                            }
+                        </span>
+                    </div>
+                </a>
+            }
+        </div>
+    </section>
+}
+
+@code {
+    private IReadOnlyList<ProgrammeDefinition> _saved = [];
+    private IReadOnlyList<string> _error = [];
+    private Guid? _confirmDelete;
+    private bool _starting;
+    private PeriodicTimer? _timer;
+
+    protected override void OnInitialized()
+    {
+        _saved = Store.List();
+        Store.Changed += OnStoreChanged;
+        Runner.RunsChanged += OnRunsChanged;
+        // The active-run line shows live status.
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        _ = TickAsync(_timer);
+    }
+
+    private async Task TickAsync(PeriodicTimer timer)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync())
+                if (Runner.Active is not null)
+                    await InvokeAsync(StateHasChanged);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void OnStoreChanged() => _ = InvokeAsync(() =>
+    {
+        _saved = Store.List();
+        StateHasChanged();
+    });
+
+    private void OnRunsChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private async Task DuplicateAsync(ProgrammeDefinition p)
+    {
+        var copy = p.Clone();
+        copy.Id = Guid.NewGuid();
+        copy.Name = $"{p.Name} (copy)";
+        await Store.SaveAsync(copy);
+    }
+
+    private async Task DeleteAsync(Guid id)
+    {
+        _confirmDelete = null;
+        await Store.DeleteAsync(id);
+    }
+
+    private async Task RunAsync(ProgrammeDefinition p)
+    {
+        _starting = true;
+        _error = [];
+        try
+        {
+            var run = await Runner.StartAsync(p);
+            Nav.NavigateTo($"programmes/runs/{run.Id}");
+        }
+        catch (ProgrammeStartException ex)
+        {
+            _error = ex.Problems.Select(m => $"{p.Name}: {m}").ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = [ex.Message];
+        }
+        finally
+        {
+            _starting = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        Store.Changed -= OnStoreChanged;
+        Runner.RunsChanged -= OnRunsChanged;
+        _timer?.Dispose();
+    }
+}

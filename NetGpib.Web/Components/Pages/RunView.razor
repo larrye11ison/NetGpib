@@ -1,0 +1,223 @@
+@page "/programmes/runs/{Id:guid}"
+@inject ProgrammeRunner Runner
+@implements IDisposable
+@rendermode InteractiveServer
+
+<PageTitle>@(_run?.Definition.Name ?? "Run") · NetGpib</PageTitle>
+
+@if (_run is null)
+{
+    <div class="page-head">
+        <div class="page-title">
+            <a class="back-link" href="programmes">← Programmes</a>
+        </div>
+    </div>
+    <div class="empty-state">
+        This run isn't in memory any more - the app has restarted since. Its readings are in the
+        <span class="mono">runs</span> folder next to the app, one CSV per phase.
+    </div>
+}
+else
+{
+    var run = _run;
+    var current = run.CurrentPhase;
+    <div class="page-head">
+        <div class="page-title">
+            <a class="back-link" href="programmes">← Programmes</a>
+            <h1>@run.Definition.Name</h1>
+            <RunStateBadge State="run.State" />
+        </div>
+        <div class="toolbar">
+            <a class="btn btn-ghost" href="programmes/edit/@run.Definition.Id">Edit programme</a>
+            @if (run.State == RunState.Running)
+            {
+                @if (_confirmStop)
+                {
+                    <span class="hint">Stop the programme? Outputs will be turned off.</span>
+                    <button type="button" class="btn btn-stop" @onclick="Stop">Stop</button>
+                    <button type="button" class="btn btn-ghost" @onclick="() => _confirmStop = false">Cancel</button>
+                }
+                else
+                {
+                    <button type="button" class="btn" disabled="@(current is null)" @onclick="Skip"
+                            title="End this phase now and go on to the next">Next phase</button>
+                    <button type="button" class="btn btn-stop" @onclick="() => _confirmStop = true">Stop…</button>
+                }
+            }
+        </div>
+    </div>
+
+    <div class="run-summary">
+        <span>Started @run.StartedAt.ToString("yyyy-MM-dd HH:mm:ss")</span>
+        <span>@(run.EndedAt is null ? "Running for" : "Took") @Fmt.Duration((run.EndedAt ?? DateTimeOffset.Now) - run.StartedAt)</span>
+        <span>@run.Phases.Count(p => p.Outcome != PhaseOutcome.Running) of @run.TotalPhases phases done</span>
+        <span class="hint" title="Readings (CSV per phase), the event log and the programme as run">Saved to <span class="mono">@run.Directory</span></span>
+    </div>
+
+    @if (run.Error is not null)
+    {
+        <p class="banner banner-error">@run.Error</p>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(run.Definition.Description))
+    {
+        <p class="muted run-desc">@run.Definition.Description</p>
+    }
+
+    @foreach (var phase in run.Phases)
+    {
+        var settings = PhaseSettings(phase);
+        <section class="graph-panel phase-panel @(phase.Outcome == PhaseOutcome.Running ? "is-running" : "")" @key="phase">
+            <div class="graph-head">
+                <h2 class="phase-title"><span class="phase-num">@(phase.Index + 1)</span> @phase.Name</h2>
+                <PhaseOutcomeBadge Outcome="phase.Outcome" />
+                @if (settings is not null)
+                {
+                    <span class="hint">@settings</span>
+                }
+                <div class="graph-tools">
+                    <span class="hint">
+                        @phase.StartedAt.ToString("HH:mm:ss")@(phase.EndedAt is { } end ? $"–{end:HH:mm:ss}" : "")
+                        · @Fmt.Duration((phase.EndedAt ?? DateTimeOffset.Now) - phase.StartedAt)
+                        · @phase.SampleCount readings
+                    </span>
+                    @if (phase.SampleCount > 0)
+                    {
+                        <a class="btn btn-sm" href="runs/@run.Id/phase/@phase.Index" download="@phase.CsvFileName">CSV</a>
+                    }
+                </div>
+            </div>
+
+            @if (phase.Outcome == PhaseOutcome.Running)
+            {
+                <div class="phase-live">
+                    @foreach (var c in phase.Channels)
+                    {
+                        <span class="live-value"><span class="field-label">@c.Label</span><span class="mono">@Fmt.Value(c.Latest, c.Unit)</span></span>
+                    }
+                    @if (phase.Status is { } status)
+                    {
+                        <span class="phase-status">@status</span>
+                    }
+                </div>
+                @if (phase.Progress is { } progress)
+                {
+                    <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@((int)(progress * 100))">
+                        <div class="progress-fill" style="width: @((progress * 100).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))%"></div>
+                    </div>
+                }
+            }
+            else if (phase.EndReason is { } reason)
+            {
+                <p class="phase-reason">@reason</p>
+            }
+
+            @if (phase.Summary.Count > 0)
+            {
+                <div class="summary-chips">
+                    @foreach (var (label, value) in phase.Summary)
+                    {
+                        <span class="summary-chip"><span class="field-label">@label</span><span class="mono">@value</span></span>
+                    }
+                </div>
+            }
+
+            <PhaseGraph Phase="phase" />
+        </section>
+    }
+
+    @if (run.State == RunState.Running && current is null)
+    {
+        <div class="empty-state">Preparing the next phase…</div>
+    }
+
+    <details class="advanced run-events" open="@(run.State != RunState.Running)">
+        <summary>Event log (@run.Events.Count)</summary>
+        <div class="console">
+            @foreach (var e in run.Events)
+            {
+                <div class="@(e.IsError ? "console-err" : "console-resp")">@e.Time.ToString("HH:mm:ss")  @e.Message</div>
+            }
+        </div>
+    </details>
+}
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+
+    private ProgrammeRun? _run;
+    private bool _confirmStop;
+    private PeriodicTimer? _timer;
+    private DateTime _lastRender;
+    private bool _renderQueued;
+
+    protected override void OnParametersSet()
+    {
+        if (_run?.Id == Id)
+            return;
+        if (_run is not null)
+            _run.Changed -= OnChanged;
+        _run = Runner.Find(Id);
+        if (_run is not null)
+            _run.Changed += OnChanged;
+        _timer ??= StartClock();
+    }
+
+    // Keeps elapsed times ticking between readings.
+    private PeriodicTimer StartClock()
+    {
+        var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (await timer.WaitForNextTickAsync())
+                    if (_run?.State == RunState.Running)
+                        await InvokeAsync(StateHasChanged);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        });
+        return timer;
+    }
+
+    // Every reading raises Changed; re-render at most a few times a second.
+    private void OnChanged()
+    {
+        if (_renderQueued)
+            return;
+        _renderQueued = true;
+        var wait = TimeSpan.FromMilliseconds(250) - (DateTime.UtcNow - _lastRender);
+        _ = Task.Run(async () =>
+        {
+            if (wait > TimeSpan.Zero)
+                await Task.Delay(wait);
+            _renderQueued = false;
+            _lastRender = DateTime.UtcNow;
+            await InvokeAsync(StateHasChanged);
+        });
+    }
+
+    private string? PhaseSettings(PhaseRecord phase)
+    {
+        var definition = _run!.Definition.Phases.Where(p => p.Enabled).ElementAtOrDefault(phase.Index);
+        var type = _run.Template.FindPhaseType(definition?.TypeKey);
+        return definition is null || type is null ? null : type.Summarize(new ArgumentValues(type.Settings, definition.Settings));
+    }
+
+    private void Skip() => _run?.SkipPhase();
+
+    private void Stop()
+    {
+        _confirmStop = false;
+        _run?.Stop();
+    }
+
+    public void Dispose()
+    {
+        if (_run is not null)
+            _run.Changed -= OnChanged;
+        _timer?.Dispose();
+    }
+}

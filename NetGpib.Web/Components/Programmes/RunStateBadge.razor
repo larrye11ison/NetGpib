@@ -1,0 +1,19 @@
+@switch (State)
+{
+    case RunState.Running:
+        <span class="badge badge-live">Running</span>
+        break;
+    case RunState.Completed:
+        <span class="badge badge-ok">Completed</span>
+        break;
+    case RunState.Stopped:
+        <span class="badge badge-warn">Stopped</span>
+        break;
+    default:
+        <span class="badge badge-danger">Failed</span>
+        break;
+}
+
+@code {
+    [Parameter] public RunState State { get; set; }
+}

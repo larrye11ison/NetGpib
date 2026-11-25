@@ -1,0 +1,213 @@
+@using System.Globalization
+
+@* One phase of a programme: its settings, the commands sent before it starts, and where each
+   of its measurements comes from. *@
+
+<section class="phase-card @(Phase.Enabled ? "" : "is-disabled")">
+    <header class="phase-head">
+        <span class="phase-num">@(Index + 1)</span>
+        <input type="text" class="phase-name" value="@Phase.Name" aria-label="Phase name"
+               @onchange="e => SetAsync(() => Phase.Name = Text(e))" />
+        <span class="badge badge-neutral" title="@Type?.Description">@(Type?.DisplayName ?? Phase.TypeKey)</span>
+        <label class="field-check phase-enabled" title="Disabled phases are skipped when the programme runs">
+            <input type="checkbox" checked="@Phase.Enabled" @onchange="e => SetAsync(() => Phase.Enabled = e.Value is true)" />
+            <span>Run this phase</span>
+        </label>
+        <div class="row-actions">
+            <button type="button" class="icon-btn" title="Move phase up" aria-label="Move phase up" disabled="@(!CanMoveUp)" @onclick="() => OnMove.InvokeAsync(-1)">↑</button>
+            <button type="button" class="icon-btn" title="Move phase down" aria-label="Move phase down" disabled="@(!CanMoveDown)" @onclick="() => OnMove.InvokeAsync(1)">↓</button>
+            <button type="button" class="icon-btn" title="Remove phase" aria-label="Remove phase" @onclick="OnRemove">✕</button>
+        </div>
+    </header>
+
+    @if (Type is null)
+    {
+        <p class="inline-error">This programme type has no phase called '@Phase.TypeKey'.</p>
+    }
+    else
+    {
+        <div class="phase-body">
+            <p class="hint phase-desc">@Type.Description</p>
+
+            @if (Type.Settings.Count > 0)
+            {
+                var args = new ArgumentValues(Type.Settings, Phase.Settings);
+                <div class="field-grid">
+                    @foreach (var s in Type.Settings)
+                    {
+                        <ParameterInput Definition="s" Values="Phase.Settings" Args="args"
+                                        Hint="@Template.Hint(s, args, ProgrammeSettings)" OnChanged="OnChanged" />
+                    }
+                </div>
+            }
+
+            <div class="phase-section">
+                <h4 class="section-label">Before this phase</h4>
+                @if (Phase.Setup.Count == 0)
+                {
+                    <p class="hint">No commands: instruments stay as the previous phase left them.</p>
+                }
+                @for (var i = 0; i < Phase.Setup.Count; i++)
+                {
+                    var index = i;
+                    <CommandStepEditor @key="Phase.Setup[index]" Step="Phase.Setup[index]" Number="index + 1" Instruments="Instruments"
+                                       CanMoveUp="index > 0" CanMoveDown="index < Phase.Setup.Count - 1"
+                                       OnMove="d => SetAsync(() => Move(Phase.Setup, index, d))"
+                                       OnRemove="() => SetAsync(() => Phase.Setup.RemoveAt(index))"
+                                       OnChanged="OnChanged" />
+                }
+                <div>
+                    <button type="button" class="btn btn-sm" @onclick="() => SetAsync(() => Phase.Setup.Add(new CommandStep()))">+ Add command</button>
+                </div>
+            </div>
+
+            <div class="phase-section">
+                <h4 class="section-label">Measurements</h4>
+                <div class="table-scroll">
+                    <table class="binding-table">
+                        <thead>
+                            <tr>
+                                <th>Quantity</th>
+                                <th>Instrument</th>
+                                <th>Measurement</th>
+                                <th title="value = reading × scale + offset. A shunt of R ohms read as volts: scale = 1/R.">Scale</th>
+                                <th>Offset</th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var channel in Phase.Channels)
+                            {
+                                var c = channel;
+                                var unit = UnitOf(c);
+                                var measurement = c.Instrument?.Definition?.Catalog.FindMeasurement(c.MeasurementKey);
+                                <tr @key="c">
+                                    <td>
+                                        @if (c.IsExtra)
+                                        {
+                                            <span class="extra-label">
+                                                <input type="text" value="@c.Label" placeholder="Name" aria-label="Measurement name"
+                                                       @onchange="e => SetAsync(() => c.Label = Text(e))" />
+                                                <input type="text" class="unit-input" value="@c.Unit" placeholder="Unit" aria-label="Unit"
+                                                       @onchange="e => SetAsync(() => c.Unit = Text(e))" />
+                                            </span>
+                                        }
+                                        else
+                                        {
+                                            <span title="@Template.FindChannel(c.Key)?.Help">@(Template.FindChannel(c.Key)?.Label ?? c.Key) <span class="muted">(@unit)</span></span>
+                                        }
+                                    </td>
+                                    <td>
+                                        <select value="@(c.Instrument?.Address.ToString() ?? "")" aria-label="Instrument"
+                                                @onchange="e => SetAsync(() => SetInstrument(c, e.Value as string))">
+                                            <option value="">Choose…</option>
+                                            @foreach (var instrument in Instruments.Where(i => i.Definition?.Catalog.Measurements.Count > 0))
+                                            {
+                                                <option value="@instrument.Address">@instrument.ShortLabel</option>
+                                            }
+                                        </select>
+                                    </td>
+                                    <td>
+                                        @if (c.Instrument?.Definition is { } def)
+                                        {
+                                            <select value="@(c.MeasurementKey ?? "")" aria-label="Measurement"
+                                                    @onchange="e => SetAsync(() => c.MeasurementKey = e.Value as string)">
+                                                @if (measurement is null)
+                                                {
+                                                    <option value="">Choose…</option>
+                                                }
+                                                @foreach (var m in def.Catalog.Measurements)
+                                                {
+                                                    <option value="@m.Key">@m.Label@(m.Unit is null ? "" : $" ({m.Unit})")</option>
+                                                }
+                                            </select>
+                                            @if (measurement?.Unit is { } mu && mu != unit && c.Scale == 1)
+                                            {
+                                                <span class="hint warn-text">Measures @mu, not @unit</span>
+                                            }
+                                        }
+                                    </td>
+                                    <td>
+                                        <input type="text" inputmode="decimal" class="num-input" value="@Num(c.Scale)" aria-label="Scale"
+                                               @onchange="e => SetAsync(() => c.Scale = Parse(e.Value, 1))" />
+                                    </td>
+                                    <td>
+                                        <input type="text" inputmode="decimal" class="num-input" value="@Num(c.Offset)" aria-label="Offset"
+                                               @onchange="e => SetAsync(() => c.Offset = Parse(e.Value, 0))" />
+                                    </td>
+                                    <td>
+                                        @if (c.IsExtra)
+                                        {
+                                            <button type="button" class="icon-btn" title="Remove measurement" aria-label="Remove measurement"
+                                                    @onclick="() => SetAsync(() => Phase.Channels.Remove(c))">✕</button>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <div class="bus-row">
+                    <button type="button" class="btn btn-sm" title="Record another quantity in this phase (logged and graphed, not used to end the phase)"
+                            @onclick="() => SetAsync(() => Phase.Channels.Add(new ChannelBinding { Key = ChannelBinding.NewExtraKey() }))">+ Add measurement</button>
+                    @if (ShowApplyToAll)
+                    {
+                        <button type="button" class="btn btn-sm btn-ghost" title="Copy these instrument choices, scales and extra measurements to every other phase"
+                                @onclick="OnApplyMeasurementsToAll">Use for all phases</button>
+                    }
+                </div>
+            </div>
+        </div>
+    }
+</section>
+
+@code {
+    private static string Text(ChangeEventArgs e) => (e.Value as string ?? string.Empty).Trim();
+
+    [Parameter, EditorRequired] public PhaseDefinition Phase { get; set; } = default!;
+    [Parameter, EditorRequired] public ProgrammeTemplate Template { get; set; } = default!;
+    [Parameter, EditorRequired] public ArgumentValues ProgrammeSettings { get; set; } = default!;
+    [Parameter, EditorRequired] public IReadOnlyList<InstrumentRef> Instruments { get; set; } = default!;
+    [Parameter] public int Index { get; set; }
+    [Parameter] public bool CanMoveUp { get; set; }
+    [Parameter] public bool CanMoveDown { get; set; }
+    [Parameter] public bool ShowApplyToAll { get; set; }
+    [Parameter] public EventCallback<int> OnMove { get; set; }
+    [Parameter] public EventCallback OnRemove { get; set; }
+    [Parameter] public EventCallback OnApplyMeasurementsToAll { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private PhaseType? Type => Template.FindPhaseType(Phase.TypeKey);
+
+    private string UnitOf(ChannelBinding c) => c.IsExtra ? c.Unit ?? "" : Template.FindChannel(c.Key)?.Unit ?? "";
+
+    private void SetInstrument(ChannelBinding c, string? value)
+    {
+        c.Instrument = int.TryParse(value, out var address) ? Instruments.FirstOrDefault(i => i.Address == address) : null;
+        var measurements = c.Instrument?.Definition?.Catalog.Measurements ?? [];
+        var unit = UnitOf(c);
+        // Prefer a measurement in the channel's unit, then one whose unit depends on setup (a DMM).
+        c.MeasurementKey = (measurements.FirstOrDefault(m => m.Unit == unit)
+                            ?? measurements.FirstOrDefault(m => m.Unit is null)
+                            ?? measurements.FirstOrDefault())?.Key;
+    }
+
+    private async Task SetAsync(Action change)
+    {
+        change();
+        await OnChanged.InvokeAsync();
+    }
+
+    private static void Move<T>(List<T> list, int index, int delta)
+    {
+        var target = index + delta;
+        if (target < 0 || target >= list.Count)
+            return;
+        (list[index], list[target]) = (list[target], list[index]);
+    }
+
+    private static string Num(double v) => v.ToString("G", CultureInfo.InvariantCulture);
+
+    private static double Parse(object? value, double fallback) =>
+        double.TryParse(value as string, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && double.IsFinite(v) ? v : fallback;
+}

@@ -4,6 +4,8 @@
 @inject GpibBusScanner Scanner
 @inject BenchLayoutStore LayoutStore
 @inject MeasurementLog Log
+@inject ProgrammeRunner Runner
+@implements IDisposable
 @rendermode InteractiveServer
 
 <PageTitle>Bench · NetGpib</PageTitle>
@@ -50,6 +52,14 @@
 @if (_scanError is not null)
 {
     <p class="banner banner-error">@_scanError</p>
+}
+
+@if (Runner.Active is { } activeRun)
+{
+    <a class="banner banner-live" href="programmes/runs/@activeRun.Id">
+        Programme <strong>@activeRun.Definition.Name</strong> is running. Instruments it uses are marked
+        <em>In programme</em>; changing their settings here will disturb the test.
+    </a>
 }
 
 @if (Log.GraphVisible)
@@ -109,6 +119,7 @@ else
 
     protected override async Task OnInitializedAsync()
     {
+        Runner.RunsChanged += OnRunsChanged;
         var current = LayoutStore.GetCurrent();
         foreach (var entry in current.Entries)
         {
@@ -260,4 +271,8 @@ else
         _collapsedState.Clear();
         await PersistCurrentLayoutAsync();
     }
+
+    private void OnRunsChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Runner.RunsChanged -= OnRunsChanged;
 }

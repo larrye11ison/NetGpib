@@ -1,0 +1,117 @@
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+@* The graph for one phase of a run. Same uPlot wrapper as the bench graph: the first unit gets
+   the left axis, the second the right (battery voltage left, current right). New readings are
+   pushed once a second while the phase runs; a finished phase's graph is drawn once. *@
+
+<div class="graph-body">
+    <div class="graph-canvas" @ref="_host"></div>
+    @if (Phase.SampleCount == 0)
+    {
+        <div class="graph-empty">@(Phase.Outcome == PhaseOutcome.Running ? "Waiting for the first reading…" : "No readings.")</div>
+    }
+</div>
+@if (_hidden.Count > 0)
+{
+    <p class="hint">Not graphed (only two vertical axes): @string.Join(", ", _hidden.Select(c => $"{c.Label} ({c.Unit})")). It's in the CSV.</p>
+}
+
+@code {
+    [Parameter, EditorRequired] public PhaseRecord Phase { get; set; } = default!;
+
+    private ElementReference _host;
+    private IJSObjectReference? _module;
+    private IJSObjectReference? _graph;
+    private PeriodicTimer? _timer;
+    private readonly Dictionary<string, int> _sent = new();
+    private List<PhaseChannel> _shown = [];
+    private List<PhaseChannel> _hidden = [];
+
+    protected override void OnInitialized()
+    {
+        var units = Phase.Channels.Select(c => c.Unit).Distinct().Take(2).ToList();
+        _shown = Phase.Channels.Where(c => units.Contains(c.Unit)).ToList();
+        _hidden = Phase.Channels.Where(c => !units.Contains(c.Unit)).ToList();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/graph.js");
+            _graph = await _module.InvokeAsync<IJSObjectReference>("create", _host);
+            var defs = _shown.Select(c => new { key = c.Key, label = c.Label, unit = c.Unit, color = c.Color }).ToList();
+            var axes = _shown.Select(c => c.Unit).Distinct().ToList();
+            await _graph.InvokeVoidAsync("setSeries", defs, axes, Batch(), null);
+
+            if (Phase.Outcome == PhaseOutcome.Running)
+            {
+                _timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+                _ = PumpAsync(_timer);
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+
+    private async Task PumpAsync(PeriodicTimer timer)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync())
+            {
+                var running = Phase.Outcome == PhaseOutcome.Running;
+                await InvokeAsync(async () =>
+                {
+                    var batch = Batch();
+                    if (batch.Count > 0 && _graph is not null)
+                        await _graph.InvokeVoidAsync("append", batch, null);
+                });
+                if (!running)
+                    break; // that was the last of it
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private List<object> Batch()
+    {
+        var batch = new List<object>();
+        foreach (var c in _shown)
+        {
+            var times = new List<double>();
+            var values = new List<double?>();
+            _sent[c.Key] = c.CopyFrom(_sent.GetValueOrDefault(c.Key), times, values);
+            if (times.Count > 0)
+                batch.Add(new { key = c.Key, t = times, v = values });
+        }
+        return batch;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _timer?.Dispose();
+        try
+        {
+            if (_graph is not null)
+            {
+                await _graph.InvokeVoidAsync("dispose");
+                await _graph.DisposeAsync();
+            }
+            if (_module is not null)
+                await _module.DisposeAsync();
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+}

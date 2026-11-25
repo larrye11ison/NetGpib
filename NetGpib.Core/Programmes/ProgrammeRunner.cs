@@ -1,0 +1,402 @@
+using System.Globalization;
+using NetGpib.Core.Discovery;
+using NetGpib.Core.Gpib;
+using NetGpib.Core.Instruments;
+using NetGpib.Core.Instruments.Catalog;
+
+namespace NetGpib.Core.Programmes;
+
+public sealed class ProgrammeStartException(IReadOnlyList<string> problems)
+    : Exception(string.Join(" ", problems))
+{
+    public IReadOnlyList<string> Problems { get; } = problems;
+}
+
+// Runs programmes in the background, one at a time (they'd fight over shared instruments
+// otherwise). Each run writes its readings as it goes - one CSV per phase plus an event log -
+// to its own folder, so an hours-long test isn't lost if the app or browser goes away.
+public sealed class ProgrammeRunner
+{
+    // A run gives up when this many readings in a row fail (each already retried).
+    private const int MaxConsecutiveFailures = 5;
+
+    private readonly string _runsDirectory;
+    private readonly Func<InstrumentRef, Task<string?>> _checkInstrument;
+    private readonly Func<InstrumentRef, IInstrumentDriver> _createDriver;
+    private readonly object _gate = new();
+    private readonly List<ProgrammeRun> _runs = new();
+    private ProgrammeRun? _active;
+    private bool _starting;
+
+    // checkInstrument returns why an instrument can't be used (null = fine); createDriver makes
+    // the driver a run talks to it through. ForBus wires both to the real GPIB bus.
+    public ProgrammeRunner(string runsDirectory, Func<InstrumentRef, Task<string?>> checkInstrument,
+        Func<InstrumentRef, IInstrumentDriver> createDriver)
+    {
+        _runsDirectory = runsDirectory;
+        _checkInstrument = checkInstrument;
+        _createDriver = createDriver;
+    }
+
+    public static ProgrammeRunner ForBus(GpibTransport transport, GpibBusScanner scanner, string runsDirectory) =>
+        new(runsDirectory,
+            async instrument =>
+            {
+                var expected = instrument.Definition?.DisplayName ?? instrument.DefinitionKey;
+                if (!await transport.CheckListenerAsync(instrument.Address))
+                    return $"Nothing is answering at GPIB {instrument.Address} (expected the {expected}).";
+                var found = await scanner.ClassifyAsync(instrument.Address);
+                return found.DefinitionKey == instrument.DefinitionKey
+                    ? null
+                    : $"GPIB {instrument.Address} is {found.DisplayName ?? "an unknown instrument"}, but the programme expects the {expected}.";
+            },
+            instrument => instrument.Definition!.CreateDriver(transport, instrument.Address));
+
+    // Raised when a run starts or ends.
+    public event Action? RunsChanged;
+
+    // Runs since the app started, newest first.
+    public IReadOnlyList<ProgrammeRun> Runs
+    {
+        get { lock (_gate) return _runs.ToList(); }
+    }
+
+    public ProgrammeRun? Active
+    {
+        get { lock (_gate) return _active; }
+    }
+
+    public ProgrammeRun? Find(Guid id)
+    {
+        lock (_gate) return _runs.FirstOrDefault(r => r.Id == id);
+    }
+
+    public bool IsInUse(int address) => Active?.UsesAddress(address) == true;
+
+    // For app shutdown: stop the running programme and give it time to make its instruments
+    // safe. Returns false if it didn't finish in time.
+    public bool StopAndWait(TimeSpan timeout)
+    {
+        var run = Active;
+        if (run is null)
+            return true;
+        run.Stop();
+        var deadline = DateTime.UtcNow + timeout;
+        while (run.State == RunState.Running && DateTime.UtcNow < deadline)
+            Thread.Sleep(100);
+        return run.State != RunState.Running;
+    }
+
+    // Checks the programme and that its instruments are on the bus, then starts it in the
+    // background. Throws ProgrammeStartException listing what's wrong.
+    public async Task<ProgrammeRun> StartAsync(ProgrammeDefinition definition)
+    {
+        var snapshot = definition.Clone();
+        lock (_gate)
+        {
+            if (_active is not null || _starting)
+                throw new ProgrammeStartException(["Another programme is already running."]);
+            _starting = true;
+        }
+
+        try
+        {
+            var problems = ProgrammeValidator.Validate(snapshot).ToList();
+            if (problems.Count == 0)
+                problems.AddRange(await CheckInstrumentsAsync(snapshot));
+            if (problems.Count > 0)
+                throw new ProgrammeStartException(problems);
+
+            var template = ProgrammeTemplates.Find(snapshot.TemplateKey)!;
+            var drivers = snapshot.UsedInstruments()
+                .ToDictionary(i => i.Address, _createDriver);
+
+            var directory = Path.Combine(_runsDirectory, $"{DateTime.Now:yyyy-MM-dd HHmmss} {FileSafe(snapshot.Name)}");
+            Directory.CreateDirectory(directory);
+            await File.WriteAllTextAsync(Path.Combine(directory, "programme.json"), ProgrammeJson.Serialize(snapshot));
+
+            var run = new ProgrammeRun(snapshot, template, directory);
+            lock (_gate)
+            {
+                _runs.Insert(0, run);
+                _active = run;
+            }
+            _ = Task.Run(() => ExecuteAsync(run, drivers));
+            RunsChanged?.Invoke();
+            return run;
+        }
+        finally
+        {
+            lock (_gate)
+                _starting = false;
+        }
+    }
+
+    // Everything the programme uses must be answering, and be what the programme expects.
+    private async Task<List<string>> CheckInstrumentsAsync(ProgrammeDefinition programme)
+    {
+        var problems = new List<string>();
+        foreach (var instrument in programme.UsedInstruments().OrderBy(i => i.Address))
+        {
+            try
+            {
+                if (await _checkInstrument(instrument) is { } problem)
+                    problems.Add(problem);
+            }
+            catch (Exception ex)
+            {
+                problems.Add($"GPIB {instrument.Address}: {ex.Message}");
+            }
+        }
+        return problems;
+    }
+
+    private async Task ExecuteAsync(ProgrammeRun run, Dictionary<int, IInstrumentDriver> drivers)
+    {
+        var programme = run.Definition;
+        var template = run.Template;
+        IInstrumentDriver? Role(string key) =>
+            programme.Roles.GetValueOrDefault(key) is { } r ? drivers.GetValueOrDefault(r.Address) : null;
+
+        PhaseRecord? current = null;
+        var final = RunState.Completed;
+        string? error = null;
+        run.Log($"Started \"{programme.Name}\".");
+
+        try
+        {
+            foreach (var instrument in programme.UsedInstruments())
+                if (instrument.Definition?.Catalog.Prepare is { } prepare)
+                    await prepare(drivers[instrument.Address]);
+
+            var index = 0;
+            foreach (var phase in programme.Phases.Where(p => p.Enabled))
+            {
+                run.StopToken.ThrowIfCancellationRequested();
+                var type = template.FindPhaseType(phase.TypeKey)!;
+                var settings = new ArgumentValues(type.Settings, phase.Settings);
+                var name = string.IsNullOrWhiteSpace(phase.Name) ? type.DisplayName : phase.Name;
+                using var scope = run.BeginPhaseScope();
+
+                var channels = phase.Channels.Select((binding, i) => new ActiveChannel(
+                    binding,
+                    new PhaseChannel(binding.Key, ChannelLabel(template, binding), ChannelUnit(template, binding), i),
+                    drivers[binding.Instrument!.Address],
+                    binding.Instrument.Definition!.Catalog.FindMeasurement(binding.MeasurementKey)!)).ToList();
+
+                var csvName = $"{index + 1:00} {FileSafe(name)}.csv";
+                current = run.AddPhase(new PhaseRecord(index, name, type.DisplayName,
+                    channels.Select(c => c.Channel).ToList(), csvName));
+                run.Log($"Phase {index + 1} of {run.TotalPhases}: {name} - {type.Summarize(settings)}.");
+
+                await using var context = new PhaseContext(run, current, programme, template, settings, channels,
+                    Role, scope.Token, Path.Combine(run.Directory, csvName));
+                try
+                {
+                    foreach (var step in phase.Setup)
+                    {
+                        var command = ProgrammeCommands.For(step.Instrument).FindCommand(step.CommandKey)!;
+                        var args = command.Arguments(step.Arguments);
+                        var detail = command.Parameters.Count > 0 ? $" - {args.Describe()}" : "";
+                        run.Log($"{step.Instrument?.ShortLabel ?? "Programme"}: {command.Label}{detail}.");
+                        await command.Execute(step.Instrument is { } i ? drivers[i.Address] : null!, args, scope.Token);
+                    }
+
+                    context.StartClock();
+                    var reason = await type.RunAsync(context);
+                    current.End(PhaseOutcome.Completed, reason);
+                    run.Log($"{name} finished: {reason}");
+                }
+                catch (OperationCanceledException) when (!run.StopRequested)
+                {
+                    current.End(PhaseOutcome.Skipped, "Skipped.");
+                    run.Log($"{name} skipped.");
+                }
+                index++;
+            }
+        }
+        catch (OperationCanceledException) when (run.StopRequested)
+        {
+            final = RunState.Stopped;
+            EndIfRunning(current, PhaseOutcome.Stopped, "Programme stopped.");
+            run.Log("Stopped.");
+        }
+        catch (Exception ex)
+        {
+            final = RunState.Failed;
+            error = ex.Message;
+            EndIfRunning(current, PhaseOutcome.Failed, ex.Message);
+            run.Log(ex is ProgrammeAbortException ? $"Aborted: {ex.Message}" : $"Failed: {ex.Message}", isError: true);
+        }
+
+        try
+        {
+            await template.SafeStateAsync(Role);
+            run.Log("Instruments put in their safe state.");
+        }
+        catch (Exception ex)
+        {
+            run.Log($"Couldn't put the instruments in their safe state: {ex.Message}", isError: true);
+            if (final == RunState.Completed)
+            {
+                final = RunState.Failed;
+                error = ex.Message;
+            }
+        }
+
+        lock (_gate)
+            _active = null;
+        run.Finish(final, error);
+        RunsChanged?.Invoke();
+    }
+
+    private static void EndIfRunning(PhaseRecord? phase, PhaseOutcome outcome, string reason)
+    {
+        if (phase?.Outcome == PhaseOutcome.Running)
+            phase.End(outcome, reason);
+    }
+
+    private static string ChannelLabel(ProgrammeTemplate template, ChannelBinding b) =>
+        b.IsExtra ? b.Label ?? "Extra" : template.FindChannel(b.Key)?.Label ?? b.Key;
+
+    private static string ChannelUnit(ProgrammeTemplate template, ChannelBinding b) =>
+        b.IsExtra ? b.Unit ?? "" : template.FindChannel(b.Key)?.Unit ?? "";
+
+    private static string FileSafe(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars().Concat(['/', '\\', ':', '*', '?', '"', '<', '>', '|']).ToHashSet();
+        var safe = new string(name.Trim().Select(c => invalid.Contains(c) ? '_' : c).ToArray());
+        return safe.Length == 0 ? "programme" : safe;
+    }
+
+    private sealed record ActiveChannel(ChannelBinding Binding, PhaseChannel Channel, IInstrumentDriver Driver, InstrumentMeasurement Measurement);
+
+    private sealed class PhaseContext : IPhaseContext, IAsyncDisposable
+    {
+        private readonly ProgrammeRun _run;
+        private readonly PhaseRecord _record;
+        private readonly IReadOnlyList<ActiveChannel> _channels;
+        private readonly Func<string, IInstrumentDriver?> _role;
+        private readonly TimeSpan _interval;
+        private readonly StreamWriter _csv;
+        private DateTimeOffset _start = DateTimeOffset.Now;
+        private DateTimeOffset? _lastSample;
+        private int _failures;
+
+        public PhaseContext(ProgrammeRun run, PhaseRecord record, ProgrammeDefinition programme, ProgrammeTemplate template,
+            ArgumentValues settings, IReadOnlyList<ActiveChannel> channels, Func<string, IInstrumentDriver?> role,
+            CancellationToken cancellation, string csvPath)
+        {
+            _run = run;
+            _record = record;
+            _channels = channels;
+            _role = role;
+            _interval = TimeSpan.FromSeconds(programme.SampleIntervalSeconds);
+            Settings = settings;
+            ProgrammeSettings = new ArgumentValues(template.Settings, programme.Settings);
+            Cancellation = cancellation;
+
+            _csv = new StreamWriter(new FileStream(csvPath, FileMode.Create, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
+            _csv.WriteLine(string.Join(",", new[] { "time", "elapsed_s" }
+                .Concat(channels.Select(c => Csv($"{c.Channel.Label} ({c.Channel.Unit})")))));
+        }
+
+        public ArgumentValues Settings { get; }
+        public ArgumentValues ProgrammeSettings { get; }
+        public CancellationToken Cancellation { get; }
+        public TimeSpan Elapsed => DateTimeOffset.Now - _start;
+
+        public void StartClock() => _start = DateTimeOffset.Now;
+
+        public T Role<T>(string key) where T : class =>
+            _role(key) as T ?? throw new InvalidOperationException($"No suitable instrument for the '{key}' role.");
+
+        public async Task<Sample> NextSampleAsync()
+        {
+            while (true)
+            {
+                if (_lastSample is { } last && last + _interval - DateTimeOffset.Now is { } wait && wait > TimeSpan.Zero)
+                    await Task.Delay(wait, Cancellation);
+                Cancellation.ThrowIfCancellationRequested();
+
+                var time = DateTimeOffset.Now;
+                _lastSample = time;
+                var values = new Dictionary<string, double?>();
+                string? failure = null;
+                foreach (var channel in _channels)
+                {
+                    try
+                    {
+                        values[channel.Binding.Key] = await ReadAsync(channel);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        failure = $"{channel.Channel.Label}: {ex.Message}";
+                        break;
+                    }
+                }
+
+                if (failure is null)
+                {
+                    _failures = 0;
+                    Record(time, values);
+                    return new Sample(time, time - _start, values);
+                }
+
+                _failures++;
+                _run.Log($"Reading failed - {failure}", isError: true);
+                if (_failures >= MaxConsecutiveFailures)
+                    throw new ProgrammeAbortException($"{_failures} readings in a row failed; the last: {failure}");
+            }
+        }
+
+        // A couple of quick retries ride out a one-off bus hiccup.
+        private async Task<double?> ReadAsync(ActiveChannel channel)
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    var raw = await channel.Measurement.Read(channel.Driver);
+                    return raw is { } v ? v * channel.Binding.Scale + channel.Binding.Offset : null;
+                }
+                catch (Exception) when (attempt < 3 && !Cancellation.IsCancellationRequested)
+                {
+                    await Task.Delay(300, Cancellation);
+                }
+            }
+        }
+
+        private void Record(DateTimeOffset time, Dictionary<string, double?> values)
+        {
+            var unix = time.ToUnixTimeMilliseconds() / 1000.0;
+            foreach (var channel in _channels)
+                channel.Channel.Add(unix, values[channel.Binding.Key]);
+            _record.SampleCount++;
+
+            var inv = CultureInfo.InvariantCulture;
+            _csv.WriteLine(string.Join(",", new[]
+            {
+                time.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff", inv),
+                (time - _start).TotalSeconds.ToString("0.000", inv),
+            }.Concat(_channels.Select(c => values[c.Binding.Key]?.ToString("R", inv) ?? ""))));
+            _run.RaiseChanged();
+        }
+
+        public void SetStatus(string text, double? progress = null)
+        {
+            _record.Status = text;
+            _record.Progress = progress;
+            _run.RaiseChanged();
+        }
+
+        public void SetSummary(string label, string value) => _record.SetSummary(label, value);
+
+        public void Log(string message) => _run.Log(message);
+
+        public ValueTask DisposeAsync() => _csv.DisposeAsync();
+
+        private static string Csv(string text) =>
+            text.IndexOfAny([',', '"', '\n']) >= 0 ? $"\"{text.Replace("\"", "\"\"")}\"" : text;
+    }
+}

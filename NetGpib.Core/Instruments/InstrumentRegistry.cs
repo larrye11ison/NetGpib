@@ -1,3 +1,5 @@
+using NetGpib.Core.Instruments.Catalog;
+
 namespace NetGpib.Core.Instruments;
 
 // Hardcoded, not plugin-based by design: adding a new instrument means adding a new
@@ -13,6 +15,8 @@ public static class InstrumentRegistry
             SupportsIdn = true,
             IdnMatch = idn => idn.Contains("66332A", StringComparison.OrdinalIgnoreCase),
             CreateDriver = (transport, pad) => new Agilent66332A(transport, pad),
+            DriverType = typeof(Agilent66332A),
+            Catalog = InstrumentCatalogs.ForAgilent66332A,
         },
         new InstrumentDefinition
         {
@@ -20,6 +24,8 @@ public static class InstrumentRegistry
             DisplayName = "HP 3478A Digital Multimeter",
             SupportsIdn = false,
             CreateDriver = (transport, pad) => new Hp3478A(transport, pad),
+            DriverType = typeof(Hp3478A),
+            Catalog = InstrumentCatalogs.ForHp3478A,
         },
         new InstrumentDefinition
         {
@@ -27,6 +33,8 @@ public static class InstrumentRegistry
             DisplayName = "Keithley 199 System DMM",
             SupportsIdn = false,
             CreateDriver = (transport, pad) => new Keithley199(transport, pad),
+            DriverType = typeof(Keithley199),
+            Catalog = InstrumentCatalogs.ForKeithley199,
         },
         new InstrumentDefinition
         {
@@ -35,6 +43,8 @@ public static class InstrumentRegistry
             SupportsIdn = true,
             IdnMatch = Fluke45.MatchesIdn,
             CreateDriver = (transport, pad) => new Fluke45(transport, pad),
+            DriverType = typeof(Fluke45),
+            Catalog = InstrumentCatalogs.ForFluke45,
         },
     };
 

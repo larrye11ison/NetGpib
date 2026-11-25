@@ -1,0 +1,406 @@
+@page "/programmes/new/{TemplateKey}"
+@page "/programmes/edit/{Id:guid}"
+@using System.Globalization
+@using NetGpib.Core.Discovery
+@inject ProgrammeStore Store
+@inject ProgrammeRunner Runner
+@inject GpibBusScanner Scanner
+@inject NavigationManager Nav
+@rendermode InteractiveServer
+
+<PageTitle>@(string.IsNullOrWhiteSpace(_programme?.Name) ? "New programme" : _programme!.Name) · NetGpib</PageTitle>
+
+<div class="page-head">
+    <div class="page-title">
+        <a class="back-link" href="programmes">← Programmes</a>
+        @if (_template is not null)
+        {
+            <h1>@(Id is null ? $"New {_template.DisplayName.ToLowerInvariant()}" : _template.DisplayName)</h1>
+        }
+        @if (_programme is not null && IsDirty)
+        {
+            <span class="badge badge-warn">Unsaved</span>
+        }
+    </div>
+    @if (_programme is not null)
+    {
+        <div class="toolbar">
+            <button type="button" class="btn" disabled="@(!CanSave || _busy)" @onclick="SaveAsync">Save</button>
+            @if (Id is not null)
+            {
+                <button type="button" class="btn btn-ghost" disabled="@(!CanSave || _busy)" @onclick="SaveCopyAsync"
+                        title="Save these settings as a new programme, leaving this one as it was">Save as copy</button>
+            }
+            <button type="button" class="btn btn-primary" disabled="@(_problems.Count > 0 || _busy || Runner.Active is not null)"
+                    title="@(Runner.Active is not null ? "Another programme is running" : "Save, then start the programme")"
+                    @onclick="RunAsync">@(_busy ? "Starting…" : "Save & run")</button>
+        </div>
+    }
+</div>
+
+@if (_loadError is not null)
+{
+    <p class="banner banner-error">@_loadError</p>
+}
+else if (_programme is not null && _template is not null)
+{
+    @if (_startProblems.Count > 0)
+    {
+        <div class="banner banner-error">
+            <strong>Couldn't start:</strong>
+            <ul class="problem-list">
+                @foreach (var p in _startProblems)
+                {
+                    <li>@p</li>
+                }
+            </ul>
+        </div>
+    }
+    @if (_message is not null)
+    {
+        <p class="banner banner-ok">@_message</p>
+    }
+
+    <div class="editor-grid">
+        <section class="panel">
+            <h2 class="section-label">Programme</h2>
+            <label class="field">
+                <span class="field-label">Name</span>
+                <input type="text" value="@_programme.Name" placeholder="e.g. 18650 Samsung 30Q capacity"
+                       @onchange="e => Changed(() => _programme.Name = Text(e))" />
+            </label>
+            <label class="field">
+                <span class="field-label">Description</span>
+                <textarea rows="3" placeholder="What it's for, what's connected where…"
+                          @onchange="e => Changed(() => _programme.Description = Text(e))">@_programme.Description</textarea>
+            </label>
+            <label class="field" title="Time between readings while a phase runs">
+                <span class="field-label">Reading interval</span>
+                <span class="input-unit">
+                    <input type="text" inputmode="decimal" value="@_programme.SampleIntervalSeconds.ToString(CultureInfo.InvariantCulture)"
+                           @onchange="SetIntervalAsync" />
+                    <span>s</span>
+                </span>
+            </label>
+        </section>
+
+        @if (_template.Settings.Count > 0)
+        {
+            var args = new ArgumentValues(_template.Settings, _programme.Settings);
+            <section class="panel">
+                <h2 class="section-label">@_template.DisplayName settings</h2>
+                <div class="field-grid">
+                    @foreach (var s in _template.Settings)
+                    {
+                        <ParameterInput Definition="s" Values="_programme.Settings" Args="args" OnChanged="Revalidate" />
+                    }
+                </div>
+            </section>
+        }
+
+        <section class="panel">
+            <h2 class="section-label">Instruments</h2>
+            @foreach (var role in _template.Roles)
+            {
+                var r = role;
+                var current = _programme.Roles.GetValueOrDefault(r.Key);
+                <label class="field" title="@r.Help">
+                    <span class="field-label">@r.Label</span>
+                    <select value="@(current?.Address.ToString() ?? "")" @onchange="e => SetRole(r.Key, e.Value as string)">
+                        <option value="">Choose…</option>
+                        @foreach (var i in _instruments.Where(i => r.Accepts(i.Definition)))
+                        {
+                            <option value="@i.Address">@InstrumentLabel(i)</option>
+                        }
+                    </select>
+                    @if (r.Help is not null)
+                    {
+                        <span class="hint">@r.Help</span>
+                    }
+                </label>
+            }
+            <div class="bus-summary">
+                <span class="hint">
+                    @if (_instruments.Count == 0)
+                    {
+                        <text>No instruments known yet - scan the bus.</text>
+                    }
+                    else
+                    {
+                        <text>Known: @string.Join(", ", _instruments.Select(InstrumentLabel))</text>
+                    }
+                </span>
+                <button type="button" class="btn btn-sm" disabled="@(_scanning || Runner.Active is not null)" @onclick="ScanAsync"
+                        title="@(Runner.Active is not null ? "Not while a programme is running" : "Find the instruments on the bus")">
+                    @(_scanning ? "Scanning…" : "Rescan bus")
+                </button>
+            </div>
+            <p class="hint">Measurements are chosen per phase below.</p>
+        </section>
+    </div>
+
+    <div class="phases-head">
+        <h2>Phases</h2>
+        <span class="hint">Run in order. Each phase sends its commands, then runs until its end condition, and gets its own graph.</span>
+    </div>
+
+    <div class="phase-list">
+        @for (var i = 0; i < _programme.Phases.Count; i++)
+        {
+            var index = i;
+            var phase = _programme.Phases[index];
+            <PhaseEditor @key="phase.Id" Phase="phase" Index="index" Template="_template" Instruments="_instruments"
+                         ProgrammeSettings="new ArgumentValues(_template.Settings, _programme.Settings)"
+                         CanMoveUp="index > 0" CanMoveDown="index < _programme.Phases.Count - 1"
+                         ShowApplyToAll="_programme.Phases.Count > 1"
+                         OnMove="d => Changed(() => MovePhase(index, d))"
+                         OnRemove="() => Changed(() => _programme.Phases.RemoveAt(index))"
+                         OnApplyMeasurementsToAll="() => Changed(() => ApplyMeasurementsToAll(phase))"
+                         OnChanged="Revalidate" />
+        }
+    </div>
+
+    <div class="add-phase">
+        <select @bind="_newPhaseType" aria-label="Phase type">
+            @foreach (var t in _template.PhaseTypes)
+            {
+                <option value="@t.Key">@t.DisplayName</option>
+            }
+        </select>
+        <button type="button" class="btn" @onclick="AddPhase">+ Add phase</button>
+        <span class="hint">@_template.FindPhaseType(_newPhaseType)?.Description</span>
+    </div>
+
+    <section class="panel problems @(_problems.Count == 0 ? "is-ok" : "")">
+        @if (_problems.Count == 0)
+        {
+            <span class="badge badge-ok">Ready to run</span>
+        }
+        else
+        {
+            <h2 class="section-label">To fix before running</h2>
+            <ul class="problem-list">
+                @foreach (var p in _problems)
+                {
+                    <li>@p</li>
+                }
+            </ul>
+        }
+    </section>
+}
+
+@code {
+    private static string Text(ChangeEventArgs e) => (e.Value as string ?? string.Empty).Trim();
+
+    [Parameter] public string? TemplateKey { get; set; }
+    [Parameter] public Guid? Id { get; set; }
+
+    private ProgrammeDefinition? _programme;
+    private ProgrammeTemplate? _template;
+    private string? _savedJson;
+    private string? _loadError;
+    private IReadOnlyList<string> _problems = [];
+    private IReadOnlyList<string> _startProblems = [];
+    private string? _message;
+    private List<InstrumentRef> _instruments = new();
+    private string _newPhaseType = "";
+    private bool _busy;
+    private bool _scanning;
+
+    private bool IsDirty => _programme is not null && ProgrammeJson.Serialize(_programme) != _savedJson;
+
+    private bool CanSave => !string.IsNullOrWhiteSpace(_programme?.Name);
+
+    protected override void OnParametersSet()
+    {
+        if (Id is { } savedId && _programme?.Id == savedId)
+            return; // just saved a new one and moved to its URL
+
+        _loadError = null;
+        _message = null;
+        _startProblems = [];
+        if (Id is { } id)
+        {
+            _programme = Store.Get(id);
+            _savedJson = _programme is null ? null : ProgrammeJson.Serialize(_programme);
+            _template = ProgrammeTemplates.Find(_programme?.TemplateKey);
+            if (_programme is null)
+                _loadError = "That programme doesn't exist (it may have been deleted).";
+            else if (_template is null)
+                _loadError = $"This programme is of an unknown type '{_programme.TemplateKey}'.";
+        }
+        else
+        {
+            _template = ProgrammeTemplates.Find(TemplateKey);
+            if (_template is null)
+            {
+                _loadError = $"There's no programme type '{TemplateKey}'.";
+                _programme = null;
+            }
+            else
+            {
+                _programme = _template.CreateDefault(KnownInstruments());
+                _savedJson = null;
+            }
+        }
+
+        _newPhaseType = _template?.PhaseTypes.FirstOrDefault()?.Key ?? "";
+        RefreshInstruments();
+        Revalidate();
+    }
+
+    private List<InstrumentRef> KnownInstruments() => Scanner.KnownInstruments
+        .Where(i => i.DefinitionKey is not null && InstrumentRegistry.FindByKey(i.DefinitionKey) is not null)
+        .Select(i => new InstrumentRef(i.Address, i.DefinitionKey!))
+        .ToList();
+
+    // What's on the bus, plus anything the programme refers to that isn't (so it still shows).
+    private void RefreshInstruments()
+    {
+        var known = KnownInstruments();
+        if (_programme is not null)
+            known.AddRange(_programme.Phases.SelectMany(p => p.Setup.Select(s => s.Instrument).Concat(p.Channels.Select(c => c.Instrument)))
+                .Concat(_programme.Roles.Values)
+                .OfType<InstrumentRef>()
+                .Where(r => known.All(k => k.Address != r.Address)));
+        _instruments = known.DistinctBy(i => i.Address).OrderBy(i => i.Address).ToList();
+    }
+
+    private string InstrumentLabel(InstrumentRef i) =>
+        Scanner.KnownInstruments.Any(k => k.Address == i.Address && k.DefinitionKey == i.DefinitionKey)
+            ? i.ShortLabel
+            : $"{i.ShortLabel} (not found on the bus)";
+
+    private void Revalidate()
+    {
+        if (_programme is not null)
+            _problems = ProgrammeValidator.Validate(_programme);
+    }
+
+    private void Changed(Action change)
+    {
+        change();
+        _message = null;
+        Revalidate();
+    }
+
+    private void SetIntervalAsync(ChangeEventArgs e) => Changed(() =>
+    {
+        if (double.TryParse(e.Value as string, NumberStyles.Float, CultureInfo.InvariantCulture, out var s))
+            _programme!.SampleIntervalSeconds = s;
+    });
+
+    private void SetRole(string key, string? value) => Changed(() =>
+        _programme!.Roles[key] = int.TryParse(value, out var address) ? _instruments.FirstOrDefault(i => i.Address == address) : null);
+
+    private void AddPhase()
+    {
+        if (_template?.FindPhaseType(_newPhaseType) is not { } type)
+            return;
+        Changed(() =>
+        {
+            var phase = _template.CreatePhase(type, _programme!.Phases.LastOrDefault(), _instruments);
+            ArgumentValues.Normalize(type.Settings, phase.Settings);
+            _programme.Phases.Add(phase);
+        });
+    }
+
+    private void MovePhase(int index, int delta)
+    {
+        var target = index + delta;
+        var phases = _programme!.Phases;
+        if (target < 0 || target >= phases.Count)
+            return;
+        (phases[index], phases[target]) = (phases[target], phases[index]);
+    }
+
+    // Same instruments, scales and extra measurements in every phase - for template channels a
+    // phase actually uses, and extras as copies.
+    private void ApplyMeasurementsToAll(PhaseDefinition source)
+    {
+        foreach (var phase in _programme!.Phases.Where(p => p != source))
+        {
+            var needed = _template!.FindPhaseType(phase.TypeKey)?.ChannelKeys ?? [];
+            phase.Channels = source.Channels
+                .Where(c => c.IsExtra || needed.Contains(c.Key))
+                .Select(c => ProgrammeJson.Clone(c))
+                .ToList();
+            foreach (var key in needed.Where(k => phase.Channels.All(c => c.Key != k)))
+                phase.Channels.Add(new ChannelBinding { Key = key });
+        }
+        _message = "Measurements copied to every phase.";
+    }
+
+    private async Task ScanAsync()
+    {
+        _scanning = true;
+        try
+        {
+            await Scanner.ScanAsync();
+        }
+        catch (Exception ex)
+        {
+            _startProblems = [$"Scan failed: {ex.Message}"];
+        }
+        finally
+        {
+            _scanning = false;
+        }
+        RefreshInstruments();
+    }
+
+    private async Task<bool> SaveCoreAsync()
+    {
+        if (_programme is null || !CanSave)
+            return false;
+        var isNew = Id is null;
+        await Store.SaveAsync(_programme);
+        _savedJson = ProgrammeJson.Serialize(_programme);
+        if (isNew)
+            Nav.NavigateTo($"programmes/edit/{_programme.Id}", replace: true);
+        return true;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (await SaveCoreAsync())
+            _message = "Saved.";
+    }
+
+    private async Task SaveCopyAsync()
+    {
+        if (_programme is null)
+            return;
+        var copy = _programme.Clone();
+        copy.Id = Guid.NewGuid();
+        copy.Name = $"{copy.Name} (copy)";
+        await Store.SaveAsync(copy);
+        Nav.NavigateTo($"programmes/edit/{copy.Id}");
+    }
+
+    private async Task RunAsync()
+    {
+        if (_programme is null)
+            return;
+        _busy = true;
+        _startProblems = [];
+        try
+        {
+            await SaveCoreAsync();
+            var run = await Runner.StartAsync(_programme);
+            Nav.NavigateTo($"programmes/runs/{run.Id}");
+        }
+        catch (ProgrammeStartException ex)
+        {
+            _startProblems = ex.Problems;
+        }
+        catch (Exception ex)
+        {
+            _startProblems = [ex.Message];
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

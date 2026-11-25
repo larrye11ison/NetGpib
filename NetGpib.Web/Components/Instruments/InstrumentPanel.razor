@@ -4,6 +4,7 @@
 @inject GpibTransport Transport
 @inject InstrumentConfirmationTracker ConfirmationTracker
 @inject MeasurementLog Log
+@inject ProgrammeRunner Runner
 @implements IDisposable
 
 <article class="instrument-card @(Collapsed ? "is-collapsed" : "")">
@@ -34,6 +35,11 @@
         @if (!_loading)
         {
             @StatusBadge
+            @if (Runner.IsInUse(Address))
+            {
+                <a class="badge badge-live" href="programmes/runs/@Runner.Active?.Id"
+                   title="A running programme is using this instrument - changing its settings here will disturb the test">In programme</a>
+            }
         }
 
         <div class="header-end">
@@ -128,6 +134,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        Runner.RunsChanged += OnRunsChanged;
         await RefreshAsync();
         _loading = false;
     }
@@ -236,7 +243,13 @@
         _reassignTo = string.Empty;
     }
 
-    public void Dispose() => Log.UnregisterSource(Address);
+    private void OnRunsChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Runner.RunsChanged -= OnRunsChanged;
+        Log.UnregisterSource(Address);
+    }
 
     private void Confirm() => ConfirmationTracker.Confirm(Address);
 

@@ -1,0 +1,63 @@
+@* One setting or command parameter, edited in place in Values. Choices come from Args, which
+   reads the same dictionary, so a range list follows the function chosen just before it. *@
+
+@if (Definition.Kind == ParameterKind.Toggle)
+{
+    <label class="field field-check" title="@Definition.Help">
+        <input type="checkbox" checked="@Args.Toggle(Definition.Key)"
+               @onchange="e => SetAsync(e.Value is true ? bool.TrueString : bool.FalseString)" />
+        <span>@Definition.Label</span>
+    </label>
+}
+else
+{
+    <label class="field @(Compact ? "field-compact" : "")" title="@Definition.Help">
+        <span class="field-label">@Definition.Label</span>
+        @switch (Definition.Kind)
+        {
+            case ParameterKind.Number:
+                <span class="input-unit">
+                    <input type="text" inputmode="decimal" value="@Raw" @onchange="e => SetAsync(e.Value as string)" />
+                    @if (!string.IsNullOrEmpty(Definition.Unit))
+                    {
+                        <span>@Definition.Unit</span>
+                    }
+                </span>
+                break;
+            case ParameterKind.Choice:
+                <select value="@Args[Definition.Key]" @onchange="e => SetAsync(e.Value as string)">
+                    @foreach (var choice in Definition.ChoicesFor(Args))
+                    {
+                        <option value="@choice.Value">@choice.Label</option>
+                    }
+                </select>
+                break;
+            default:
+                <input type="text" class="mono" value="@Raw" @onchange="e => SetAsync(e.Value as string)" />
+                break;
+        }
+        @if (!string.IsNullOrEmpty(Hint))
+        {
+            <span class="hint">@Hint</span>
+        }
+    </label>
+}
+
+@code {
+    [Parameter, EditorRequired] public ParameterDefinition Definition { get; set; } = default!;
+    [Parameter, EditorRequired] public Dictionary<string, string> Values { get; set; } = default!;
+    [Parameter, EditorRequired] public ArgumentValues Args { get; set; } = default!;
+    [Parameter] public string? Hint { get; set; }
+    [Parameter] public bool Compact { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    // What the user typed, even if it isn't valid yet, so it can be corrected rather than lost.
+    private string Raw => Values.TryGetValue(Definition.Key, out var v) ? v : Definition.Default;
+
+    private async Task SetAsync(string? value)
+    {
+        Values[Definition.Key] = (value ?? "").Trim();
+        ArgumentValues.Normalize(Args.Definitions, Values);
+        await OnChanged.InvokeAsync();
+    }
+}

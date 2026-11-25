@@ -1,0 +1,22 @@
+@switch (Outcome)
+{
+    case PhaseOutcome.Running:
+        <span class="badge badge-live">Running</span>
+        break;
+    case PhaseOutcome.Completed:
+        <span class="badge badge-ok">Done</span>
+        break;
+    case PhaseOutcome.Skipped:
+        <span class="badge badge-neutral">Skipped</span>
+        break;
+    case PhaseOutcome.Stopped:
+        <span class="badge badge-warn">Stopped</span>
+        break;
+    default:
+        <span class="badge badge-danger">Failed</span>
+        break;
+}
+
+@code {
+    [Parameter] public PhaseOutcome Outcome { get; set; }
+}
