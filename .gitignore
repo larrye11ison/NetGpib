@@ -7,3 +7,5 @@ publish/
 instrument-assignments.json
 bench-layout.json
 bench-layouts/
+programmes.json
+runs/
