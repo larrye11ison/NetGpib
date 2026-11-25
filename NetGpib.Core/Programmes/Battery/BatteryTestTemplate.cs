@@ -10,6 +10,10 @@ namespace NetGpib.Core.Programmes.Battery;
 // VOLT 0 with a current limit to discharge). Voltage and current are template channels, so
 // they can be measured by the supply itself or by any meter (a DMM across a shunt for current).
 //
+// The chemistry, cell count and capacity at the top drive the phase settings: any setting left
+// on "auto" is worked out from them (charge current = charge rate × capacity, cut-off = cells ×
+// the chemistry's cut-off, ...), so changing the battery changes the whole programme.
+//
 // Current sign convention: positive = into the battery (charging). Charge and energy totals
 // use the magnitude, so a current channel wired the other way round still adds up correctly.
 public sealed class BatteryTestTemplate : ProgrammeTemplate
@@ -18,18 +22,61 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
     public const string VoltageChannel = "voltage";
     public const string CurrentChannel = "current";
 
+    private const string CcCv = "cccv";
+    private const string DeltaV = "deltav";
+    private const string FullCharge = "full";
+    private const string StorageCharge = "storage";
+    private const string Auto = ArgumentValues.Auto;
+
     public override string Key => "battery-test";
     public override string DisplayName => "Battery test";
     public override string Description =>
         "Charge, rest, discharge and storage-charge a battery, measuring the charge and energy of each phase.";
 
+    // Per-cell values. Rates are multiples of the rated capacity (C).
+    private sealed record Chemistry(
+        string Key, string Label, string Method,
+        double ChargeV, double StorageV, double CutoffV, double MaxV, double MinV,
+        double ChargeRate, double EndRate, double DischargeRate,
+        double DeltaVmV, double StorageFraction);
+
+    private static readonly IReadOnlyList<Chemistry> Chemistries =
+    [
+        new("li-ion", "Li-ion / LiPo", CcCv, 4.20, 3.70, 3.00, 4.25, 2.50, 0.5, 0.05, 0.2, 5, 0.5),
+        new("lifepo4", "LiFePO4", CcCv, 3.65, 3.30, 2.50, 3.75, 2.00, 0.5, 0.05, 0.2, 5, 0.5),
+        new("lto", "LTO (lithium titanate)", CcCv, 2.80, 2.40, 1.80, 2.90, 1.50, 0.5, 0.05, 0.2, 5, 0.5),
+        // Nickel cells don't taper usefully under constant voltage: they're charged at constant
+        // current until the voltage peaks and starts to fall (-dV). ChargeV is only a ceiling.
+        new("nimh", "NiMH", DeltaV, 1.60, 1.60, 1.00, 1.70, 0.80, 0.5, 0.05, 0.2, 5, 0.4),
+        new("nicd", "NiCd", DeltaV, 1.60, 1.60, 1.00, 1.70, 0.80, 0.5, 0.05, 0.2, 10, 0.4),
+        // Sealed lead-acid / AGM: cyclic charge voltage, float voltage for storage, 20 h discharge.
+        new("lead-acid", "Lead-acid (SLA / AGM)", CcCv, 2.40, 2.27, 1.75, 2.50, 1.60, 0.2, 0.03, 0.05, 5, 1),
+    ];
+
+    private static Chemistry ChemistryOf(ArgumentValues programme) =>
+        Chemistries.FirstOrDefault(c => c.Key == programme["chemistry"]) ?? Chemistries[0];
+
+    private static int Cells(ArgumentValues programme) => Math.Max(1, (int)Math.Round(programme.Number("cells")));
+
     public override IReadOnlyList<ParameterDefinition> Settings { get; } =
     [
+        new ParameterDefinition
+        {
+            Key = "chemistry", Label = "Chemistry", Kind = ParameterKind.Choice, Default = "li-ion",
+            Choices = _ => Chemistries.Select(c => new ParameterChoice(c.Key, c.Label)).ToList(),
+            Help = "Sets the voltages, rates and charge method that are on auto.",
+        },
+        Number("cells", "Cells in series", "", "1", min: 1, max: 24),
         Number("capacity", "Rated capacity", "Ah", "1", min: 0.001,
-            help: "Used for the C-rate hints and the discharge progress."),
-        Number("maxVoltage", "Abort above", "V", "4.25", min: 0,
+            help: "Currents on auto are worked out from this, and the discharge is measured against it."),
+        Number("chargeRate", "Charge rate", "C", Auto, min: 0.001, help: "Charge current as a multiple of the rated capacity."),
+        Number("endRate", "Charge ends at", "C", Auto, min: 0,
+            help: "CC/CV charging ends when the current tapers to this.",
+            appliesWhen: a => ChemistryOf(a).Method == CcCv),
+        Number("dischargeRate", "Discharge rate", "C", Auto, min: 0.001, help: "Discharge current as a multiple of the rated capacity."),
+        Number("maxVoltage", "Abort above", "V", Auto, min: 0,
             help: "Safety limit: the programme stops if the battery voltage goes above this."),
-        Number("minVoltage", "Abort below", "V", "2.5", min: 0,
+        Number("minVoltage", "Abort below", "V", Auto, min: 0,
             help: "Safety limit: the programme stops if the battery voltage drops below this (also catches a battery that isn't connected)."),
         Number("settle", "Settle time", "s", "10", min: 0,
             help: "End-of-phase current checks are ignored for this long after a phase starts."),
@@ -72,7 +119,7 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
         var charge = NewPhase(Charge, null, preferred);
         var storage = NewPhase(Charge, charge, preferred);
         storage.Name = "Storage charge";
-        storage.Settings["voltage"] = "3.7";
+        storage.Settings["target"] = StorageCharge;
 
         definition.Phases.Add(charge);
         definition.Phases.Add(NewPhase(Rest, charge, preferred));
@@ -95,20 +142,92 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
             await psu.SetOutputEnabledAsync(false);
     }
 
-    // C-rate next to every current setting.
+    // ------------------------------------------------------------------ auto values
+
+    protected override string? AutoSetting(string key, ArgumentValues p)
+    {
+        var chem = ChemistryOf(p);
+        return key switch
+        {
+            "chargeRate" => N(chem.ChargeRate),
+            "endRate" => N(chem.EndRate),
+            "dischargeRate" => N(chem.DischargeRate),
+            "maxVoltage" => N(chem.MaxV * Cells(p)),
+            "minVoltage" => N(chem.MinV * Cells(p)),
+            _ => null,
+        };
+    }
+
+    protected override string? AutoPhaseSetting(PhaseType type, string key, ArgumentValues s, ArgumentValues p)
+    {
+        var chem = ChemistryOf(p);
+        var cells = Cells(p);
+        double Capacity() => p.Number("capacity");
+        var storage = type == Charge && s["target"] == StorageCharge;
+
+        if (type == Charge)
+        {
+            return key switch
+            {
+                "method" => chem.Method,
+                "voltage" => N((s["method"] == CcCv && storage ? chem.StorageV : chem.ChargeV) * cells),
+                "current" => N(p.Number("chargeRate") * Capacity()),
+                "endCurrent" => N(p.Number("endRate") * Capacity()),
+                "deltaV" => N(chem.DeltaVmV * cells),
+                "chargeLimit" => s["method"] == CcCv ? "0" : N((storage ? chem.StorageFraction : 1.5) * 100),
+                // Long enough for the charge plus the CV taper; a safety net, not the end condition.
+                "maxHours" => Hours((storage ? (s["method"] == CcCv ? 0.6 : chem.StorageFraction) : 1) * 1.5, s.Number("current"), Capacity()),
+                _ => null,
+            };
+        }
+        if (type == Discharge)
+        {
+            return key switch
+            {
+                "current" => N(p.Number("dischargeRate") * Capacity()),
+                "cutoff" => N(chem.CutoffV * cells),
+                "maxHours" => Hours(1.5, s.Number("current"), Capacity()),
+                _ => null,
+            };
+        }
+        return null;
+    }
+
+    // Hours to move `fraction` of the capacity at `current`, plus an hour, rounded up.
+    private static string? Hours(double fraction, double current, double capacity) =>
+        current > 0 ? N(Math.Ceiling(fraction * capacity / current + 1)) : null;
+
+    private static string N(double v) => Math.Round(v, 4).ToString("0.####", CultureInfo.InvariantCulture);
+
     public override string? Hint(ParameterDefinition setting, ArgumentValues values, ArgumentValues programmeSettings)
     {
-        if (setting.Unit != "A")
-            return null;
         try
         {
             var capacity = programmeSettings.Number("capacity");
-            return capacity > 0 ? (values.Number(setting.Key) / capacity).ToString("0.###", CultureInfo.InvariantCulture) + " C" : null;
+            var cells = Cells(programmeSettings);
+            switch (setting.Unit)
+            {
+                case "A" when capacity > 0:
+                    return N(values.Number(setting.Key) / capacity) + " C";
+                case "C":
+                    return "= " + Fmt.Amps(values.Number(setting.Key) * capacity);
+                case "V" when cells > 1:
+                    return N(values.Number(setting.Key) / cells) + " V per cell";
+                case "mV" when cells > 1:
+                    return N(values.Number(setting.Key) / cells) + " mV per cell";
+            }
+            if (setting.Key == "chemistry")
+            {
+                var c = ChemistryOf(values);
+                return c.Method == CcCv
+                    ? $"Per cell: charge {N(c.ChargeV)} V, storage {N(c.StorageV)} V, cut-off {N(c.CutoffV)} V"
+                    : $"Per cell: -dV {N(c.DeltaVmV)} mV, cut-off {N(c.CutoffV)} V, storage {c.StorageFraction:0%} charge";
+            }
         }
         catch (FormatException)
         {
-            return null;
         }
+        return null;
     }
 
     // ------------------------------------------------------------------ phases
@@ -160,24 +279,57 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
         public override string Key => "charge";
         public override string DisplayName => "Charge";
         public override string Description =>
-            "Constant current up to the charge voltage, then constant voltage until the current tapers off.";
+            "CC/CV: constant current up to the charge voltage, then constant voltage until the current tapers off. " +
+            "-dV (NiMH, NiCd): constant current until the voltage peaks and starts to fall.";
+
+        private static bool IsCcCv(ArgumentValues a) => a["method"] == CcCv;
 
         public override IReadOnlyList<ParameterDefinition> Settings { get; } =
         [
-            Number("voltage", "Charge voltage", "V", "4.2", min: 0, max: 30),
-            Number("current", "Charge current", "A", "0.4", min: 0.0001),
-            Number("endCurrent", "End current", "A", "0.04", min: 0, help: "The phase ends when the current falls to this."),
-            TimeLimit("10"),
+            new ParameterDefinition
+            {
+                Key = "target", Label = "Charge to", Kind = ParameterKind.Choice, Default = FullCharge,
+                Choices = _ => [new(FullCharge, "Full"), new(StorageCharge, "Storage level")],
+                Help = "Storage: the chemistry's storage voltage (CC/CV) or a part charge (-dV).",
+            },
+            new ParameterDefinition
+            {
+                Key = "method", Label = "Method", Kind = ParameterKind.Choice, Default = Auto,
+                Choices = _ => [new(CcCv, "CC/CV"), new(DeltaV, "Constant current, -dV")],
+            },
+            Number("voltage", "Charge voltage", "V", Auto, min: 0, max: 30,
+                help: "CC/CV: the voltage held while the current tapers. -dV: a ceiling the battery shouldn't reach."),
+            Number("current", "Charge current", "A", Auto, min: 0.0001),
+            Number("endCurrent", "End current", "A", Auto, min: 0, help: "The phase ends when the current falls to this.",
+                appliesWhen: IsCcCv),
+            Number("deltaV", "Voltage drop", "mV", Auto, min: 0.1, help: "The phase ends when the voltage falls this far below its peak.",
+                appliesWhen: a => !IsCcCv(a)),
+            Number("holdoff", "Ignore drop for", "min", "5", min: 0,
+                help: "Nickel cells can show a false peak just after charging starts.",
+                appliesWhen: a => !IsCcCv(a)),
+            Number("chargeLimit", "Stop after", "%", Auto, min: 0, help: "Of the rated capacity put in. 0 = no limit."),
+            TimeLimit(Auto),
         ];
 
-        public override string Summarize(ArgumentValues s) =>
-            $"{Fmt.Volts(s.Number("voltage"))}, {Fmt.Amps(s.Number("current"))} until below {Fmt.Amps(s.Number("endCurrent"))}";
+        public override string Summarize(ArgumentValues s)
+        {
+            var limit = s.Number("chargeLimit");
+            var tail = limit > 0 ? $", at most {N(limit)} % of rated" : "";
+            return IsCcCv(s)
+                ? $"{Fmt.Volts(s.Number("voltage"))}, {Fmt.Amps(s.Number("current"))} until below {Fmt.Amps(s.Number("endCurrent"))}{tail}"
+                : $"{Fmt.Amps(s.Number("current"))} until a {N(s.Number("deltaV"))} mV drop (ceiling {Fmt.Volts(s.Number("voltage"))}){tail}";
+        }
 
         public override async Task<string> RunAsync(IPhaseContext ctx)
         {
             var psu = ctx.Role<IPowerSupply>(SourceRole);
+            var ccCv = IsCcCv(ctx.Settings);
             var setCurrent = ctx.Settings.Number("current");
-            var endCurrent = ctx.Settings.Number("endCurrent");
+            var endCurrent = ccCv ? ctx.Settings.Number("endCurrent") : 0;
+            var drop = ccCv ? 0 : ctx.Settings.Number("deltaV") / 1000;
+            var holdoff = ccCv ? TimeSpan.Zero : TimeSpan.FromMinutes(ctx.Settings.Number("holdoff"));
+            var capacity = ctx.ProgrammeSettings.Number("capacity");
+            var limitAh = ctx.Settings.Number("chargeLimit") / 100 * capacity;
 
             await psu.SetCurrentAsync(ElectricCurrent.FromAmperes(setCurrent));
             await psu.SetVoltageAsync(ElectricPotential.FromVolts(ctx.Settings.Number("voltage")));
@@ -185,6 +337,9 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
             try
             {
                 var totals = new Totals();
+                // -dV: the peak of a short moving average, so one noisy reading doesn't end the charge.
+                var recent = new Queue<double>();
+                double? peak = null;
                 while (true)
                 {
                     var sample = await ctx.NextSampleAsync();
@@ -193,13 +348,41 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
                     CheckSafety(ctx, v);
                     totals.Add(sample.Time, v, i);
 
-                    var mode = i is { } a && a >= setCurrent * 0.95 ? "CC" : "CV";
-                    ctx.SetStatus($"{mode} · {Fmt.Volts(v)} · {Fmt.Amps(i)} · {Fmt.AmpHours(totals.AmpHours)} in");
+                    var cc = i is { } a && Math.Abs(a) >= setCurrent * 0.95;
+                    var progress = limitAh > 0 ? Math.Min(1, totals.AmpHours / limitAh) : (double?)null;
+                    if (ccCv)
+                    {
+                        ctx.SetStatus($"{(cc ? "CC" : "CV")} · {Fmt.Volts(v)} · {Fmt.Amps(i)} · {Fmt.AmpHours(totals.AmpHours)} in", progress);
+                    }
+                    else
+                    {
+                        if (v is { } volts)
+                        {
+                            recent.Enqueue(volts);
+                            if (recent.Count > 5)
+                                recent.Dequeue();
+                        }
+                        var average = recent.Count > 0 ? recent.Average() : (double?)null;
+                        if (sample.Elapsed >= holdoff && recent.Count == 5)
+                            peak = Math.Max(peak ?? double.MinValue, average!.Value);
+                        var below = peak is { } pk && average is { } av ? pk - av : 0;
+                        var watching = peak is null ? "waiting to watch for the drop" : $"{below * 1000:0.0} mV below peak";
+                        ctx.SetStatus($"CC · {Fmt.Volts(v)} · {Fmt.Amps(i)} · {Fmt.AmpHours(totals.AmpHours)} in · {watching}", progress);
+                        if (peak is { } top)
+                            ctx.SetSummary("Peak voltage", Fmt.Volts(top));
+
+                        if (peak is not null && below >= drop)
+                            return $"Voltage fell {below * 1000:0.0} mV below its peak of {Fmt.Volts(peak)}.";
+                        if (Settled(ctx) && i is { } c && Math.Abs(c) < setCurrent * 0.5)
+                            return $"Reached the {Fmt.Volts(ctx.Settings.Number("voltage"))} ceiling (current fell to {Fmt.Amps(c)}).";
+                    }
                     ctx.SetSummary("Charge in", Fmt.AmpHours(totals.AmpHours));
                     ctx.SetSummary("Energy in", Fmt.WattHours(totals.WattHours));
 
-                    if (Settled(ctx) && i is { } current && Math.Abs(current) <= endCurrent)
+                    if (ccCv && Settled(ctx) && i is { } current && Math.Abs(current) <= endCurrent)
                         return $"Current fell to {Fmt.Amps(current)}.";
+                    if (limitAh > 0 && totals.AmpHours >= limitAh)
+                        return $"Put in {Fmt.AmpHours(totals.AmpHours)} ({totals.AmpHours / capacity:0%} of rated).";
                     if (TimeUp(ctx, out var reason))
                         return reason;
                 }
@@ -259,11 +442,11 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
 
         public override IReadOnlyList<ParameterDefinition> Settings { get; } =
         [
-            Number("current", "Discharge current", "A", "0.2", min: 0.0001),
-            Number("cutoff", "Cut-off voltage", "V", "3.0", min: 0),
+            Number("current", "Discharge current", "A", Auto, min: 0.0001),
+            Number("cutoff", "Cut-off voltage", "V", Auto, min: 0),
             Number("dropout", "End below", "%", "85", min: 0, max: 100,
                 help: "Also end if the current can't be held at this percentage of the set current (0 = off)."),
-            TimeLimit("0"),
+            TimeLimit(Auto),
         ];
 
         public override string Summarize(ArgumentValues s) =>
@@ -341,7 +524,10 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
     }
 
     private static ParameterDefinition Number(string key, string label, string unit, string @default,
-        double? min = null, double? max = null, string? help = null) =>
-        new() { Key = key, Label = label, Kind = ParameterKind.Number, Unit = unit, Default = @default, Min = min, Max = max, Help = help };
+        double? min = null, double? max = null, string? help = null, Func<ArgumentValues, bool>? appliesWhen = null) =>
+        new()
+        {
+            Key = key, Label = label, Kind = ParameterKind.Number, Unit = unit, Default = @default,
+            Min = min, Max = max, Help = help, AppliesWhen = appliesWhen,
+        };
 }
-

@@ -60,6 +60,31 @@ public abstract class ProgrammeTemplate
 
     // Short extra text next to a setting's input, e.g. "0.4 C" next to a charge current.
     public virtual string? Hint(ParameterDefinition setting, ArgumentValues values, ArgumentValues programmeSettings) => null;
+
+    // Settings read through these work out their "auto" values. Always use them rather than
+    // constructing ArgumentValues directly for programme or phase settings.
+    public ArgumentValues ProgrammeArgs(IReadOnlyDictionary<string, string> settings)
+    {
+        ArgumentValues? args = null;
+        args = new ArgumentValues(Settings, settings, key => AutoSetting(key, args!));
+        return args;
+    }
+
+    public ArgumentValues PhaseArgs(PhaseType type, IReadOnlyDictionary<string, string> settings, ArgumentValues programme)
+    {
+        ArgumentValues? args = null;
+        args = new ArgumentValues(type.Settings, settings, key => AutoPhaseSetting(type, key, args!, programme));
+        return args;
+    }
+
+    public ArgumentValues PhaseArgs(PhaseDefinition phase, ProgrammeDefinition programme) =>
+        PhaseArgs(FindPhaseType(phase.TypeKey)!, phase.Settings, ProgrammeArgs(programme.Settings));
+
+    // The value of an "auto" programme setting (invariant culture), or null if it can't be worked out.
+    protected virtual string? AutoSetting(string key, ArgumentValues programme) => null;
+
+    // The value of an "auto" phase setting, from the phase's other settings and the programme's.
+    protected virtual string? AutoPhaseSetting(PhaseType type, string key, ArgumentValues phase, ArgumentValues programme) => null;
 }
 
 public sealed class RoleDefinition

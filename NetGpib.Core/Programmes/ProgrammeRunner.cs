@@ -162,6 +162,8 @@ public sealed class ProgrammeRunner
         var final = RunState.Completed;
         string? error = null;
         run.Log($"Started \"{programme.Name}\".");
+        if (template.Settings.Count > 0)
+            run.Log($"Settings: {template.ProgrammeArgs(programme.Settings).Describe()}.");
 
         try
         {
@@ -174,7 +176,7 @@ public sealed class ProgrammeRunner
             {
                 run.StopToken.ThrowIfCancellationRequested();
                 var type = template.FindPhaseType(phase.TypeKey)!;
-                var settings = new ArgumentValues(type.Settings, phase.Settings);
+                var settings = template.PhaseArgs(type, phase.Settings, template.ProgrammeArgs(programme.Settings));
                 var name = string.IsNullOrWhiteSpace(phase.Name) ? type.DisplayName : phase.Name;
                 using var scope = run.BeginPhaseScope();
 
@@ -293,7 +295,7 @@ public sealed class ProgrammeRunner
             _role = role;
             _interval = TimeSpan.FromSeconds(programme.SampleIntervalSeconds);
             Settings = settings;
-            ProgrammeSettings = new ArgumentValues(template.Settings, programme.Settings);
+            ProgrammeSettings = template.ProgrammeArgs(programme.Settings);
             Cancellation = cancellation;
 
             _csv = new StreamWriter(new FileStream(csvPath, FileMode.Create, FileAccess.Write, FileShare.Read)) { AutoFlush = true };

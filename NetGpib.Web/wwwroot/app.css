@@ -874,3 +874,18 @@ input[type=text].num-input { width: 5.5rem; }
 .summary-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .summary-chip { padding: 0.35rem 0.65rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .run-events { margin-top: 0.5rem; }
+
+/* Settings worked out from other settings ("auto") */
+.field-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
+.auto-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.72rem;
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+}
+.auto-toggle input { margin: 0; }
+.field.is-auto .input-unit input[type=text],
+.field.is-auto select { color: var(--muted); font-style: italic; }

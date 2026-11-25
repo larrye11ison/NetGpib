@@ -45,7 +45,9 @@ public static class ProgrammeValidator
         if (!(p.SampleIntervalSeconds >= 0.2))
             problems.Add("Reading interval: must be at least 0.2 s.");
 
-        problems.AddRange(new ArgumentValues(template.Settings, p.Settings).Validate());
+        var programmeArgs = template.ProgrammeArgs(p.Settings);
+        var programmeProblems = programmeArgs.Validate();
+        problems.AddRange(programmeProblems);
 
         foreach (var role in template.Roles)
         {
@@ -72,7 +74,7 @@ public static class ProgrammeValidator
                 continue;
             }
 
-            problems.AddRange(new ArgumentValues(type.Settings, phase.Settings).Validate().Select(m => $"{where}: {m}"));
+            problems.AddRange(template.PhaseArgs(type, phase.Settings, programmeArgs).Validate(reportUnresolvedAuto: programmeProblems.Count == 0).Select(m => $"{where}: {m}"));
 
             for (var s = 0; s < phase.Setup.Count; s++)
             {

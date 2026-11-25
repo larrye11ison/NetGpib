@@ -31,7 +31,7 @@
 
             @if (Type.Settings.Count > 0)
             {
-                var args = new ArgumentValues(Type.Settings, Phase.Settings);
+                var args = Template.PhaseArgs(Type, Phase.Settings, ProgrammeSettings);
                 <div class="field-grid">
                     @foreach (var s in Type.Settings)
                     {

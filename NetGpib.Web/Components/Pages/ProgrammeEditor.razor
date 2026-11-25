@@ -86,13 +86,13 @@ else if (_programme is not null && _template is not null)
 
         @if (_template.Settings.Count > 0)
         {
-            var args = new ArgumentValues(_template.Settings, _programme.Settings);
+            var args = _template.ProgrammeArgs(_programme.Settings);
             <section class="panel">
                 <h2 class="section-label">@_template.DisplayName settings</h2>
                 <div class="field-grid">
                     @foreach (var s in _template.Settings)
                     {
-                        <ParameterInput Definition="s" Values="_programme.Settings" Args="args" OnChanged="Revalidate" />
+                        <ParameterInput Definition="s" Values="_programme.Settings" Args="args" Hint="@_template.Hint(s, args, args)" OnChanged="Revalidate" />
                     }
                 </div>
             </section>
@@ -150,7 +150,7 @@ else if (_programme is not null && _template is not null)
             var index = i;
             var phase = _programme.Phases[index];
             <PhaseEditor @key="phase.Id" Phase="phase" Index="index" Template="_template" Instruments="_instruments"
-                         ProgrammeSettings="new ArgumentValues(_template.Settings, _programme.Settings)"
+                         ProgrammeSettings="_template.ProgrammeArgs(_programme.Settings)"
                          CanMoveUp="index > 0" CanMoveDown="index < _programme.Phases.Count - 1"
                          ShowApplyToAll="_programme.Phases.Count > 1"
                          OnMove="d => Changed(() => MovePhase(index, d))"

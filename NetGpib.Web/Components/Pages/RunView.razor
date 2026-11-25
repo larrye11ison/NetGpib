@@ -203,7 +203,7 @@ else
     {
         var definition = _run!.Definition.Phases.Where(p => p.Enabled).ElementAtOrDefault(phase.Index);
         var type = _run.Template.FindPhaseType(definition?.TypeKey);
-        return definition is null || type is null ? null : type.Summarize(new ArgumentValues(type.Settings, definition.Settings));
+        return definition is null || type is null ? null : type.Summarize(_run.Template.PhaseArgs(type, definition.Settings, _run.Template.ProgrammeArgs(_run.Definition.Settings)));
     }
 
     private void Skip() => _run?.SkipPhase();

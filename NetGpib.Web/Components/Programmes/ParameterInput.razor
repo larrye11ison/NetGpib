@@ -1,5 +1,11 @@
 @* One setting or command parameter, edited in place in Values. Choices come from Args, which
-   reads the same dictionary, so a range list follows the function chosen just before it. *@
+   reads the same dictionary, so a range list follows the function chosen just before it.
+   A setting that can be worked out ("auto") shows the worked-out value until it is changed. *@
+
+@if (!Definition.AppliesTo(Args))
+{
+    return;
+}
 
 @if (Definition.Kind == ParameterKind.Toggle)
 {
@@ -11,13 +17,24 @@
 }
 else
 {
-    <label class="field @(Compact ? "field-compact" : "")" title="@Definition.Help">
-        <span class="field-label">@Definition.Label</span>
+    var auto = Definition.CanBeAuto && Args.IsAuto(Definition.Key);
+    <div class="field @(Compact ? "field-compact" : "") @(auto ? "is-auto" : "")" title="@Definition.Help">
+        <span class="field-head">
+            <span class="field-label">@Definition.Label</span>
+            @if (Definition.CanBeAuto)
+            {
+                <label class="auto-toggle" title="Work this out from the other settings">
+                    <input type="checkbox" checked="@auto" @onchange="e => SetAutoAsync(e.Value is true)" />
+                    <span>Auto</span>
+                </label>
+            }
+        </span>
         @switch (Definition.Kind)
         {
             case ParameterKind.Number:
                 <span class="input-unit">
-                    <input type="text" inputmode="decimal" value="@Raw" @onchange="e => SetAsync(e.Value as string)" />
+                    <input type="text" inputmode="decimal" value="@(auto ? Args[Definition.Key] : Raw)" aria-label="@Definition.Label"
+                           @onchange="e => SetAsync(e.Value as string)" />
                     @if (!string.IsNullOrEmpty(Definition.Unit))
                     {
                         <span>@Definition.Unit</span>
@@ -25,7 +42,7 @@ else
                 </span>
                 break;
             case ParameterKind.Choice:
-                <select value="@Args[Definition.Key]" @onchange="e => SetAsync(e.Value as string)">
+                <select value="@Args[Definition.Key]" aria-label="@Definition.Label" @onchange="e => SetAsync(e.Value as string)">
                     @foreach (var choice in Definition.ChoicesFor(Args))
                     {
                         <option value="@choice.Value">@choice.Label</option>
@@ -33,14 +50,14 @@ else
                 </select>
                 break;
             default:
-                <input type="text" class="mono" value="@Raw" @onchange="e => SetAsync(e.Value as string)" />
+                <input type="text" class="mono" value="@Raw" aria-label="@Definition.Label" @onchange="e => SetAsync(e.Value as string)" />
                 break;
         }
         @if (!string.IsNullOrEmpty(Hint))
         {
             <span class="hint">@Hint</span>
         }
-    </label>
+    </div>
 }
 
 @code {
@@ -56,8 +73,13 @@ else
 
     private async Task SetAsync(string? value)
     {
-        Values[Definition.Key] = (value ?? "").Trim();
+        value = (value ?? "").Trim();
+        // Clearing an auto-capable value goes back to auto rather than leaving it blank.
+        Values[Definition.Key] = value.Length == 0 && Definition.CanBeAuto ? ArgumentValues.Auto : value;
         ArgumentValues.Normalize(Args.Definitions, Values);
         await OnChanged.InvokeAsync();
     }
+
+    // Turning auto off keeps the worked-out value as the starting point for editing.
+    private Task SetAutoAsync(bool on) => SetAsync(on ? ArgumentValues.Auto : Args[Definition.Key]);
 }

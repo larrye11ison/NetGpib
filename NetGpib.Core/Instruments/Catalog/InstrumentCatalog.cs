@@ -106,6 +106,15 @@ public sealed class ParameterDefinition
     public Func<ArgumentValues, IReadOnlyList<ParameterChoice>>? Choices { get; init; }
 
     public IReadOnlyList<ParameterChoice> ChoicesFor(ArgumentValues values) => Choices?.Invoke(values) ?? [];
+
+    // A setting whose default is ArgumentValues.Auto is worked out from other settings (a
+    // charge current from the capacity) until the user types their own value.
+    public bool CanBeAuto => Default == ArgumentValues.Auto;
+
+    // Hidden (and not validated) when this returns false, e.g. a -dV setting under CC/CV charging.
+    public Func<ArgumentValues, bool>? AppliesWhen { get; init; }
+
+    public bool AppliesTo(ArgumentValues values) => AppliesWhen?.Invoke(values) ?? true;
 }
 
 // Stored parameter values (strings, invariant culture) read through their definitions, so
@@ -115,24 +124,62 @@ public sealed class ArgumentValues
 {
     private readonly IReadOnlyList<ParameterDefinition> _definitions;
     private readonly IReadOnlyDictionary<string, string> _values;
+    private readonly Func<string, string?>? _resolveAuto;
+    private readonly HashSet<string> _resolving = [];
 
-    public ArgumentValues(IReadOnlyList<ParameterDefinition> definitions, IReadOnlyDictionary<string, string>? values)
+    // Stored in place of a value that is worked out from other settings.
+    public const string Auto = "auto";
+
+    public ArgumentValues(IReadOnlyList<ParameterDefinition> definitions, IReadOnlyDictionary<string, string>? values,
+        Func<string, string?>? resolveAuto = null)
     {
         _definitions = definitions;
         _values = values ?? new Dictionary<string, string>();
+        _resolveAuto = resolveAuto;
     }
 
     public IReadOnlyList<ParameterDefinition> Definitions => _definitions;
+
+    // True when the value is worked out rather than typed in.
+    public bool IsAuto(string key)
+    {
+        var def = Find(key);
+        var raw = _values.TryGetValue(key, out var v) ? v : null;
+        return (string.IsNullOrWhiteSpace(raw) ? def.Default : raw.Trim()) == Auto;
+    }
+
+    private ParameterDefinition Find(string key) =>
+        _definitions.FirstOrDefault(d => d.Key == key) ?? throw new KeyNotFoundException($"No parameter '{key}'.");
+
+    // The worked-out value, or "" if it can't be (a setting it depends on isn't valid).
+    private string ResolveAuto(string key)
+    {
+        if (_resolveAuto is null || !_resolving.Add(key))
+            return "";
+        try
+        {
+            return _resolveAuto(key) ?? "";
+        }
+        catch (FormatException)
+        {
+            return "";
+        }
+        finally
+        {
+            _resolving.Remove(key);
+        }
+    }
 
     public string this[string key]
     {
         get
         {
-            var def = _definitions.FirstOrDefault(d => d.Key == key)
-                ?? throw new KeyNotFoundException($"No parameter '{key}'.");
+            var def = Find(key);
             var raw = _values.TryGetValue(key, out var v) ? v : null;
+            if (IsAuto(key))
+                raw = ResolveAuto(key);
             if (def.Kind != ParameterKind.Choice)
-                return string.IsNullOrWhiteSpace(raw) && def.Kind != ParameterKind.Text ? def.Default : raw ?? def.Default;
+                return string.IsNullOrWhiteSpace(raw) && def.Kind != ParameterKind.Text && !def.CanBeAuto ? def.Default : raw ?? def.Default;
 
             var choices = def.ChoicesFor(this);
             if (raw is not null && choices.Any(c => c.Value == raw))
@@ -153,12 +200,22 @@ public sealed class ArgumentValues
 
     public string Text(string key) => this[key];
 
-    public IReadOnlyList<string> Validate()
+    // reportUnresolvedAuto: false when the settings auto values depend on are already reported
+    // as invalid, so one bad capacity doesn't also flag every value worked out from it.
+    public IReadOnlyList<string> Validate(bool reportUnresolvedAuto = true)
     {
         var problems = new List<string>();
         foreach (var def in _definitions)
         {
+            if (!def.AppliesTo(this))
+                continue;
             var value = this[def.Key];
+            if (IsAuto(def.Key) && string.IsNullOrWhiteSpace(value))
+            {
+                if (reportUnresolvedAuto)
+                    problems.Add($"{def.Label}: can't be worked out automatically - check the settings it depends on.");
+                continue;
+            }
             switch (def.Kind)
             {
                 case ParameterKind.Number:
@@ -179,7 +236,7 @@ public sealed class ArgumentValues
     }
 
     // "DC V, 30 V range" style one-liner for logs and summaries.
-    public string Describe() => string.Join(", ", _definitions.Select(d => $"{d.Label} {DisplayValue(d)}"));
+    public string Describe() => string.Join(", ", _definitions.Where(d => d.AppliesTo(this)).Select(d => $"{d.Label} {DisplayValue(d)}"));
 
     public string DisplayValue(ParameterDefinition def)
     {
@@ -200,7 +257,7 @@ public sealed class ArgumentValues
     {
         var args = new ArgumentValues(definitions, values);
         foreach (var def in definitions)
-            values[def.Key] = args[def.Key];
+            values[def.Key] = args.IsAuto(def.Key) ? Auto : args[def.Key];
     }
 
     public static string FormatNumber(double value) => value.ToString("G", CultureInfo.InvariantCulture);
