@@ -82,6 +82,14 @@ else if (_programme is not null && _template is not null)
                     <span>s</span>
                 </span>
             </label>
+            <label class="field" title="Wait this long after a phase switches outputs on or off before its first reading, so the supply has settled">
+                <span class="field-label">First reading after</span>
+                <span class="input-unit">
+                    <input type="text" inputmode="decimal" value="@_programme.FirstReadingDelaySeconds.ToString(CultureInfo.InvariantCulture)"
+                           @onchange="SetFirstReadingDelay" />
+                    <span>s</span>
+                </span>
+            </label>
         </section>
 
         @if (_template.Settings.Count > 0)
@@ -288,6 +296,12 @@ else if (_programme is not null && _template is not null)
     {
         if (double.TryParse(e.Value as string, NumberStyles.Float, CultureInfo.InvariantCulture, out var s))
             _programme!.SampleIntervalSeconds = s;
+    });
+
+    private void SetFirstReadingDelay(ChangeEventArgs e) => Changed(() =>
+    {
+        if (double.TryParse(e.Value as string, NumberStyles.Float, CultureInfo.InvariantCulture, out var s))
+            _programme!.FirstReadingDelaySeconds = s;
     });
 
     private void SetRole(string key, string? value) => Changed(() =>

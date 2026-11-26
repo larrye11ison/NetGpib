@@ -236,6 +236,36 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
     {
         public override IReadOnlyList<string> ChannelKeys => [VoltageChannel, CurrentChannel];
 
+        // ---- results, shared by RunAsync and SummarizeReadings
+
+        protected static IEnumerable<LabelledValue> ChargeResults(Totals t) =>
+        [
+            LabelledValue.Of("Charge in", t.AmpHours, "Ah", Fmt.AmpHours(t.AmpHours)),
+            LabelledValue.Of("Energy in", t.WattHours, "Wh", Fmt.WattHours(t.WattHours)),
+        ];
+
+        protected static IEnumerable<LabelledValue> DischargeResults(Totals t, double capacity)
+        {
+            yield return LabelledValue.Of("Capacity", t.AmpHours, "Ah", Fmt.AmpHours(t.AmpHours));
+            yield return LabelledValue.Of("Energy out", t.WattHours, "Wh", Fmt.WattHours(t.WattHours));
+            if (capacity > 0)
+            {
+                var percent = t.AmpHours / capacity * 100;
+                yield return LabelledValue.Of("Of rated", percent, "%", percent.ToString("0.0", CultureInfo.InvariantCulture) + " %");
+            }
+        }
+
+        protected static LabelledValue VoltageChange(double first, double now) =>
+            LabelledValue.Of("Voltage change", now - first, "V", $"{(now - first >= 0 ? "+" : "")}{Fmt.Volts(now - first)}");
+
+        protected static Totals Total(IReadOnlyList<Sample> samples)
+        {
+            var totals = new Totals();
+            foreach (var s in samples)
+                totals.Add(s.Time, s[VoltageChannel], s[CurrentChannel]);
+            return totals;
+        }
+
         protected static void CheckSafety(IPhaseContext ctx, double? volts)
         {
             if (volts is not { } v)
@@ -311,6 +341,9 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
             TimeLimit(Auto),
         ];
 
+        public override IReadOnlyList<LabelledValue> SummarizeReadings(IReadOnlyList<Sample> samples, ArgumentValues s, ArgumentValues p) =>
+            ChargeResults(Total(samples)).ToList();
+
         public override string Summarize(ArgumentValues s)
         {
             var limit = s.Number("chargeLimit");
@@ -369,15 +402,15 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
                         var watching = peak is null ? "waiting to watch for the drop" : $"{below * 1000:0.0} mV below peak";
                         ctx.SetStatus($"CC · {Fmt.Volts(v)} · {Fmt.Amps(i)} · {Fmt.AmpHours(totals.AmpHours)} in · {watching}", progress);
                         if (peak is { } top)
-                            ctx.SetSummary("Peak voltage", Fmt.Volts(top));
+                            ctx.SetSummary(LabelledValue.Of("Peak voltage", top, "V", Fmt.Volts(top)));
 
                         if (peak is not null && below >= drop)
                             return $"Voltage fell {below * 1000:0.0} mV below its peak of {Fmt.Volts(peak)}.";
                         if (Settled(ctx) && i is { } c && Math.Abs(c) < setCurrent * 0.5)
                             return $"Reached the {Fmt.Volts(ctx.Settings.Number("voltage"))} ceiling (current fell to {Fmt.Amps(c)}).";
                     }
-                    ctx.SetSummary("Charge in", Fmt.AmpHours(totals.AmpHours));
-                    ctx.SetSummary("Energy in", Fmt.WattHours(totals.WattHours));
+                    foreach (var result in ChargeResults(totals))
+                        ctx.SetSummary(result);
 
                     if (ccCv && Settled(ctx) && i is { } current && Math.Abs(current) <= endCurrent)
                         return $"Current fell to {Fmt.Amps(current)}.";
@@ -408,6 +441,12 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
         public override string Summarize(ArgumentValues s) =>
             $"{s.Number("minutes").ToString("0.##", CultureInfo.InvariantCulture)} min, output off";
 
+        public override IReadOnlyList<LabelledValue> SummarizeReadings(IReadOnlyList<Sample> samples, ArgumentValues s, ArgumentValues p)
+        {
+            var volts = samples.Select(x => x[VoltageChannel]).OfType<double>().ToList();
+            return volts.Count > 0 ? [VoltageChange(volts[0], volts[^1])] : [];
+        }
+
         public override async Task<string> RunAsync(IPhaseContext ctx)
         {
             var psu = ctx.Role<IPowerSupply>(SourceRole);
@@ -425,7 +464,7 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
                 ctx.SetStatus($"{Fmt.Duration(sample.Elapsed)} of {Fmt.Duration(duration)} · {Fmt.Volts(v)}",
                     duration > TimeSpan.Zero ? Math.Min(1, sample.Elapsed / duration) : 1);
                 if (first is { } f && v is { } now)
-                    ctx.SetSummary("Voltage change", $"{(now - f >= 0 ? "+" : "")}{Fmt.Volts(now - f)}");
+                    ctx.SetSummary(VoltageChange(f, now));
 
                 if (sample.Elapsed >= duration)
                     return $"Rested for {Fmt.Duration(duration)}.";
@@ -452,6 +491,9 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
         public override string Summarize(ArgumentValues s) =>
             $"{Fmt.Amps(s.Number("current"))} down to {Fmt.Volts(s.Number("cutoff"))}";
 
+        public override IReadOnlyList<LabelledValue> SummarizeReadings(IReadOnlyList<Sample> samples, ArgumentValues s, ArgumentValues p) =>
+            DischargeResults(Total(samples), p.Number("capacity")).ToList();
+
         public override async Task<string> RunAsync(IPhaseContext ctx)
         {
             var psu = ctx.Role<IPowerSupply>(SourceRole);
@@ -477,10 +519,8 @@ public sealed class BatteryTestTemplate : ProgrammeTemplate
 
                     ctx.SetStatus($"{Fmt.Volts(v)} · {Fmt.Amps(i)} · {Fmt.AmpHours(totals.AmpHours)} out",
                         capacity > 0 ? Math.Min(1, totals.AmpHours / capacity) : null);
-                    ctx.SetSummary("Capacity", Fmt.AmpHours(totals.AmpHours));
-                    ctx.SetSummary("Energy out", Fmt.WattHours(totals.WattHours));
-                    if (capacity > 0)
-                        ctx.SetSummary("Of rated", (totals.AmpHours / capacity).ToString("0.0 %", CultureInfo.InvariantCulture));
+                    foreach (var result in DischargeResults(totals, capacity))
+                        ctx.SetSummary(result);
 
                     if (v is { } volts && volts <= cutoff)
                         return $"Reached the cut-off voltage ({Fmt.Volts(volts)}).";

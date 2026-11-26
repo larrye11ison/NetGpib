@@ -44,6 +44,8 @@ public static class ProgrammeValidator
 
         if (!(p.SampleIntervalSeconds >= 0.2))
             problems.Add("Reading interval: must be at least 0.2 s.");
+        if (!(p.FirstReadingDelaySeconds >= 0 && p.FirstReadingDelaySeconds <= 60))
+            problems.Add("First reading after: must be between 0 and 60 s.");
 
         var programmeArgs = template.ProgrammeArgs(p.Settings);
         var programmeProblems = programmeArgs.Validate();

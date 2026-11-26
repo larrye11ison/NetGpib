@@ -1,8 +1,9 @@
-using System.Globalization;
+
 using NetGpib.Core.Discovery;
 using NetGpib.Core.Gpib;
 using NetGpib.Core.Instruments;
 using NetGpib.Core.Instruments.Catalog;
+using NetGpib.Core.Programmes.Storage;
 
 namespace NetGpib.Core.Programmes;
 
@@ -13,8 +14,9 @@ public sealed class ProgrammeStartException(IReadOnlyList<string> problems)
 }
 
 // Runs programmes in the background, one at a time (they'd fight over shared instruments
-// otherwise). Each run writes its readings as it goes - one CSV per phase plus an event log -
-// to its own folder, so an hours-long test isn't lost if the app or browser goes away.
+// otherwise). Each run writes everything as it goes - readings, results, events - to a run.db
+// in its own folder, so an hours-long test isn't lost if the app or browser goes away, and past
+// runs are loaded back from there when the app starts.
 public sealed class ProgrammeRunner
 {
     // A run gives up when this many readings in a row fail (each already retried).
@@ -36,6 +38,7 @@ public sealed class ProgrammeRunner
         _runsDirectory = runsDirectory;
         _checkInstrument = checkInstrument;
         _createDriver = createDriver;
+        _runs.AddRange(RunHistory.Load(runsDirectory, message => Console.Error.WriteLine(message)));
     }
 
     public static ProgrammeRunner ForBus(GpibTransport transport, GpibBusScanner scanner, string runsDirectory) =>
@@ -111,11 +114,16 @@ public sealed class ProgrammeRunner
             var drivers = snapshot.UsedInstruments()
                 .ToDictionary(i => i.Address, _createDriver);
 
-            var directory = Path.Combine(_runsDirectory, $"{DateTime.Now:yyyy-MM-dd HHmmss} {FileSafe(snapshot.Name)}");
+            var started = DateTimeOffset.Now;
+            var directory = Path.Combine(_runsDirectory, $"{started:yyyy-MM-dd HHmmss} {FileSafe(snapshot.Name)}");
             Directory.CreateDirectory(directory);
-            await File.WriteAllTextAsync(Path.Combine(directory, "programme.json"), ProgrammeJson.Serialize(snapshot));
 
-            var run = new ProgrammeRun(snapshot, template, directory);
+            var run = new ProgrammeRun(Guid.NewGuid(), snapshot, template, directory, started)
+            {
+                SamplesInMemory = true,
+                Settings = LabelledValue.FromSettings(template.ProgrammeArgs(snapshot.Settings)),
+            };
+            run.Database = RunDatabase.Create(run.DatabasePath, run);
             lock (_gate)
             {
                 _runs.Insert(0, run);
@@ -186,13 +194,15 @@ public sealed class ProgrammeRunner
                     drivers[binding.Instrument!.Address],
                     binding.Instrument.Definition!.Catalog.FindMeasurement(binding.MeasurementKey)!)).ToList();
 
-                var csvName = $"{index + 1:00} {FileSafe(name)}.csv";
-                current = run.AddPhase(new PhaseRecord(index, name, type.DisplayName,
-                    channels.Select(c => c.Channel).ToList(), csvName));
-                run.Log($"Phase {index + 1} of {run.TotalPhases}: {name} - {type.Summarize(settings)}.");
+                var description = type.Summarize(settings);
+                current = run.AddPhase(new PhaseRecord(index, name, type.Key, type.DisplayName, description,
+                    channels.Select(c => c.Channel).ToList(), DateTimeOffset.Now)
+                {
+                    Settings = LabelledValue.FromSettings(settings),
+                });
+                run.Log($"Phase {index + 1} of {run.TotalPhases}: {name} - {description}.");
 
-                await using var context = new PhaseContext(run, current, programme, template, settings, channels,
-                    Role, scope.Token, Path.Combine(run.Directory, csvName));
+                var context = new PhaseContext(run, current, programme, template, settings, channels, Role, scope.Token);
                 try
                 {
                     foreach (var step in phase.Setup)
@@ -214,20 +224,21 @@ public sealed class ProgrammeRunner
                     current.End(PhaseOutcome.Skipped, "Skipped.");
                     run.Log($"{name} skipped.");
                 }
+                SavePhase(run, current);
                 index++;
             }
         }
         catch (OperationCanceledException) when (run.StopRequested)
         {
             final = RunState.Stopped;
-            EndIfRunning(current, PhaseOutcome.Stopped, "Programme stopped.");
+            EndIfRunning(run, current, PhaseOutcome.Stopped, "Programme stopped.");
             run.Log("Stopped.");
         }
         catch (Exception ex)
         {
             final = RunState.Failed;
             error = ex.Message;
-            EndIfRunning(current, PhaseOutcome.Failed, ex.Message);
+            EndIfRunning(run, current, PhaseOutcome.Failed, ex.Message);
             run.Log(ex is ProgrammeAbortException ? $"Aborted: {ex.Message}" : $"Failed: {ex.Message}", isError: true);
         }
 
@@ -249,13 +260,37 @@ public sealed class ProgrammeRunner
         lock (_gate)
             _active = null;
         run.Finish(final, error);
+        try
+        {
+            run.Database?.Finish(run);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Couldn't record the end of run {run.Id}: {ex.Message}");
+        }
+        run.Database?.Dispose();
+        run.Database = null;
         RunsChanged?.Invoke();
     }
 
-    private static void EndIfRunning(PhaseRecord? phase, PhaseOutcome outcome, string reason)
+    private static void EndIfRunning(ProgrammeRun run, PhaseRecord? phase, PhaseOutcome outcome, string reason)
     {
-        if (phase?.Outcome == PhaseOutcome.Running)
-            phase.End(outcome, reason);
+        if (phase?.Outcome != PhaseOutcome.Running)
+            return;
+        phase.End(outcome, reason);
+        SavePhase(run, phase);
+    }
+
+    private static void SavePhase(ProgrammeRun run, PhaseRecord phase)
+    {
+        try
+        {
+            run.Database?.UpdatePhase(phase);
+        }
+        catch (Exception ex)
+        {
+            run.Log($"Couldn't save the results of {phase.Name}: {ex.Message}", isError: true);
+        }
     }
 
     private static string ChannelLabel(ProgrammeTemplate template, ChannelBinding b) =>
@@ -273,34 +308,31 @@ public sealed class ProgrammeRunner
 
     private sealed record ActiveChannel(ChannelBinding Binding, PhaseChannel Channel, IInstrumentDriver Driver, InstrumentMeasurement Measurement);
 
-    private sealed class PhaseContext : IPhaseContext, IAsyncDisposable
+    private sealed class PhaseContext : IPhaseContext
     {
         private readonly ProgrammeRun _run;
         private readonly PhaseRecord _record;
         private readonly IReadOnlyList<ActiveChannel> _channels;
         private readonly Func<string, IInstrumentDriver?> _role;
         private readonly TimeSpan _interval;
-        private readonly StreamWriter _csv;
+        private readonly TimeSpan _firstReadingDelay;
         private DateTimeOffset _start = DateTimeOffset.Now;
         private DateTimeOffset? _lastSample;
         private int _failures;
 
         public PhaseContext(ProgrammeRun run, PhaseRecord record, ProgrammeDefinition programme, ProgrammeTemplate template,
             ArgumentValues settings, IReadOnlyList<ActiveChannel> channels, Func<string, IInstrumentDriver?> role,
-            CancellationToken cancellation, string csvPath)
+            CancellationToken cancellation)
         {
             _run = run;
             _record = record;
             _channels = channels;
             _role = role;
             _interval = TimeSpan.FromSeconds(programme.SampleIntervalSeconds);
+            _firstReadingDelay = TimeSpan.FromSeconds(Math.Max(0, programme.FirstReadingDelaySeconds));
             Settings = settings;
             ProgrammeSettings = template.ProgrammeArgs(programme.Settings);
             Cancellation = cancellation;
-
-            _csv = new StreamWriter(new FileStream(csvPath, FileMode.Create, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
-            _csv.WriteLine(string.Join(",", new[] { "time", "elapsed_s" }
-                .Concat(channels.Select(c => Csv($"{c.Channel.Label} ({c.Channel.Unit})")))));
         }
 
         public ArgumentValues Settings { get; }
@@ -317,7 +349,10 @@ public sealed class ProgrammeRunner
         {
             while (true)
             {
-                if (_lastSample is { } last && last + _interval - DateTimeOffset.Now is { } wait && wait > TimeSpan.Zero)
+                // The phase has just switched outputs on or off before asking for its first reading:
+                // give the supply time to settle rather than record it mid-ramp.
+                var wait = _lastSample is { } last ? last + _interval - DateTimeOffset.Now : _firstReadingDelay;
+                if (wait > TimeSpan.Zero)
                     await Task.Delay(wait, Cancellation);
                 Cancellation.ThrowIfCancellationRequested();
 
@@ -369,19 +404,17 @@ public sealed class ProgrammeRunner
             }
         }
 
+        // Saved before it's shown: if the database can't be written the phase fails (and the run
+        // makes its instruments safe) rather than carrying on unrecorded.
         private void Record(DateTimeOffset time, Dictionary<string, double?> values)
         {
-            var unix = time.ToUnixTimeMilliseconds() / 1000.0;
-            foreach (var channel in _channels)
-                channel.Channel.Add(unix, values[channel.Binding.Key]);
+            var ordered = _channels.Select(c => values[c.Binding.Key]).ToList();
             _record.SampleCount++;
+            _run.Database?.AddSample(_record, time, (time - _start).TotalSeconds, ordered);
 
-            var inv = CultureInfo.InvariantCulture;
-            _csv.WriteLine(string.Join(",", new[]
-            {
-                time.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff", inv),
-                (time - _start).TotalSeconds.ToString("0.000", inv),
-            }.Concat(_channels.Select(c => values[c.Binding.Key]?.ToString("R", inv) ?? ""))));
+            var unix = time.ToUnixTimeMilliseconds() / 1000.0;
+            for (var i = 0; i < _channels.Count; i++)
+                _channels[i].Channel.Add(unix, ordered[i]);
             _run.RaiseChanged();
         }
 
@@ -392,13 +425,8 @@ public sealed class ProgrammeRunner
             _run.RaiseChanged();
         }
 
-        public void SetSummary(string label, string value) => _record.SetSummary(label, value);
+        public void SetSummary(LabelledValue value) => _record.SetSummary(value);
 
         public void Log(string message) => _run.Log(message);
-
-        public ValueTask DisposeAsync() => _csv.DisposeAsync();
-
-        private static string Csv(string text) =>
-            text.IndexOfAny([',', '"', '\n']) >= 0 ? $"\"{text.Replace("\"", "\"\"")}\"" : text;
     }
 }

@@ -19,6 +19,10 @@ public sealed class ProgrammeDefinition
     // Seconds between readings while a phase runs.
     public double SampleIntervalSeconds { get; set; } = 5;
 
+    // Pause before the first reading of each phase, after the phase has changed the instruments
+    // (output on/off), so the reading isn't taken while the supply is still ramping.
+    public double FirstReadingDelaySeconds { get; set; } = 0.5;
+
     public Dictionary<string, string> Settings { get; set; } = new();
 
     // Role key -> instrument (null = not chosen yet).
@@ -102,4 +106,6 @@ public static class ProgrammeJson
         JsonSerializer.Deserialize<T>(JsonSerializer.Serialize(value, Options), Options)!;
 
     public static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Options);
+
+    public static T? Deserialize<T>(string json) => JsonSerializer.Deserialize<T>(json, Options);
 }

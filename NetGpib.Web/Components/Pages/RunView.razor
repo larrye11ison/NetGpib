@@ -13,8 +13,8 @@
         </div>
     </div>
     <div class="empty-state">
-        This run isn't in memory any more - the app has restarted since. Its readings are in the
-        <span class="mono">runs</span> folder next to the app, one CSV per phase.
+        There's no run with this id. Runs are kept in the <span class="mono">runs</span> folder next to
+        the app; a folder that has been deleted or moved won't be listed.
     </div>
 }
 else
@@ -28,6 +28,8 @@ else
             <RunStateBadge State="run.State" />
         </div>
         <div class="toolbar">
+            <a class="btn btn-ghost" href="runs/@run.Id/download/xlsx" download title="Summary sheet plus a sheet of readings per phase">Excel</a>
+            <a class="btn btn-ghost" href="runs/@run.Id/download/sqlite" download title="The run's database: settings, results, events and every reading">SQLite</a>
             <a class="btn btn-ghost" href="programmes/edit/@run.Definition.Id">Edit programme</a>
             @if (run.State == RunState.Running)
             {
@@ -51,7 +53,7 @@ else
         <span>Started @run.StartedAt.ToString("yyyy-MM-dd HH:mm:ss")</span>
         <span>@(run.EndedAt is null ? "Running for" : "Took") @Fmt.Duration((run.EndedAt ?? DateTimeOffset.Now) - run.StartedAt)</span>
         <span>@run.Phases.Count(p => p.Outcome != PhaseOutcome.Running) of @run.TotalPhases phases done</span>
-        <span class="hint" title="Readings (CSV per phase), the event log and the programme as run">Saved to <span class="mono">@run.Directory</span></span>
+        <span class="hint" title="run.db (settings, results, events and every reading) and events.log">Saved to <span class="mono">@run.Directory</span></span>
     </div>
 
     @if (run.Error is not null)
@@ -66,12 +68,12 @@ else
 
     @foreach (var phase in run.Phases)
     {
-        var settings = PhaseSettings(phase);
+        var settings = phase.Description;
         <section class="graph-panel phase-panel @(phase.Outcome == PhaseOutcome.Running ? "is-running" : "")" @key="phase">
             <div class="graph-head">
                 <h2 class="phase-title"><span class="phase-num">@(phase.Index + 1)</span> @phase.Name</h2>
                 <PhaseOutcomeBadge Outcome="phase.Outcome" />
-                @if (settings is not null)
+                @if (!string.IsNullOrEmpty(settings))
                 {
                     <span class="hint">@settings</span>
                 }
@@ -81,10 +83,6 @@ else
                         · @Fmt.Duration((phase.EndedAt ?? DateTimeOffset.Now) - phase.StartedAt)
                         · @phase.SampleCount readings
                     </span>
-                    @if (phase.SampleCount > 0)
-                    {
-                        <a class="btn btn-sm" href="runs/@run.Id/phase/@phase.Index" download="@phase.CsvFileName">CSV</a>
-                    }
                 </div>
             </div>
 
@@ -115,14 +113,21 @@ else
             @if (phase.Summary.Count > 0)
             {
                 <div class="summary-chips">
-                    @foreach (var (label, value) in phase.Summary)
+                    @foreach (var result in phase.Summary)
                     {
-                        <span class="summary-chip"><span class="field-label">@label</span><span class="mono">@value</span></span>
+                        <span class="summary-chip"><span class="field-label">@result.Label</span><span class="mono">@result.Text</span></span>
                     }
                 </div>
             }
 
-            <PhaseGraph Phase="phase" />
+            @if (_samplesLoaded)
+            {
+                <PhaseGraph Phase="phase" />
+            }
+            else
+            {
+                <div class="graph-body"><div class="graph-empty">Loading readings…</div></div>
+            }
         </section>
     }
 
@@ -151,15 +156,23 @@ else
     private DateTime _lastRender;
     private bool _renderQueued;
 
-    protected override void OnParametersSet()
+    private bool _samplesLoaded;
+
+    protected override async Task OnParametersSetAsync()
     {
         if (_run?.Id == Id)
             return;
         if (_run is not null)
             _run.Changed -= OnChanged;
         _run = Runner.Find(Id);
+        _samplesLoaded = false;
         if (_run is not null)
+        {
             _run.Changed += OnChanged;
+            // A run from before the app started has its readings on disk until now.
+            await _run.EnsureSamplesLoadedAsync();
+            _samplesLoaded = true;
+        }
         _timer ??= StartClock();
     }
 
@@ -197,13 +210,6 @@ else
             _lastRender = DateTime.UtcNow;
             await InvokeAsync(StateHasChanged);
         });
-    }
-
-    private string? PhaseSettings(PhaseRecord phase)
-    {
-        var definition = _run!.Definition.Phases.Where(p => p.Enabled).ElementAtOrDefault(phase.Index);
-        var type = _run.Template.FindPhaseType(definition?.TypeKey);
-        return definition is null || type is null ? null : type.Summarize(_run.Template.PhaseArgs(type, definition.Settings, _run.Template.ProgrammeArgs(_run.Definition.Settings)));
     }
 
     private void Skip() => _run?.SkipPhase();

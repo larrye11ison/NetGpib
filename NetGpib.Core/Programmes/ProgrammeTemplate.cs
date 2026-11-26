@@ -125,6 +125,11 @@ public abstract class PhaseType
 
     // One line for the editor and run view, e.g. "4.2 V, 0.4 A until below 40 mA".
     public virtual string Summarize(ArgumentValues settings) => "";
+
+    // Results worked out afresh from recorded readings, for runs saved before results were
+    // (the CSV-era runs). Same labels as RunAsync uses.
+    public virtual IReadOnlyList<LabelledValue> SummarizeReadings(IReadOnlyList<Sample> samples, ArgumentValues settings,
+        ArgumentValues programmeSettings) => [];
 }
 
 public interface IPhaseContext
@@ -141,14 +146,17 @@ public interface IPhaseContext
     T Role<T>(string key) where T : class;
 
     // Waits until the next reading is due, then reads every channel of the phase, records the
-    // values (graph and CSV) and returns them. Transient read failures are retried here.
+    // values (graph and run database) and returns them. Transient read failures are retried here.
     Task<Sample> NextSampleAsync();
 
     // Shown live while the phase runs; progress is 0..1, null = unknown.
     void SetStatus(string text, double? progress = null);
 
-    // Results kept with the phase, e.g. ("Charge", "0.982 Ah").
-    void SetSummary(string label, string value);
+    // Results kept with the phase, e.g. ("Charge in", 0.982 Ah). Give the number and unit where
+    // there is one so exports keep it numeric.
+    void SetSummary(LabelledValue value);
+
+    void SetSummary(string label, string value) => SetSummary(new LabelledValue(label, value));
 
     void Log(string message);
 }

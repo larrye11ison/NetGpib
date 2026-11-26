@@ -14,7 +14,7 @@
 </div>
 @if (_hidden.Count > 0)
 {
-    <p class="hint">Not graphed (only two vertical axes): @string.Join(", ", _hidden.Select(c => $"{c.Label} ({c.Unit})")). It's in the CSV.</p>
+    <p class="hint">Not graphed (only two vertical axes): @string.Join(", ", _hidden.Select(c => $"{c.Label} ({c.Unit})")). It's in the Excel and SQLite downloads.</p>
 }
 
 @code {
