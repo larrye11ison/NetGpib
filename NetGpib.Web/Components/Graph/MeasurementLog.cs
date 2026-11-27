@@ -16,7 +16,7 @@ namespace NetGpib.Web.Components.Graph;
 // them out, but they stay recorded, with what the instrument actually sent.
 //
 // Memory holds the newest MaxPointsPerSeries readings of each series for the graph; the file
-// keeps everything (down to the retention setting) for the downloads.
+// keeps everything, until Clear, for the downloads.
 public sealed class MeasurementLog : IDisposable
 {
     // ~2.4 MB per series; about 4½ hours at 12 readings/s. Oldest points go first.
@@ -41,7 +41,6 @@ public sealed class MeasurementLog : IDisposable
             return;
 
         var loaded = store.Load(MaxPointsPerSeries);
-        Retention = loaded.Retention;
         HideGlitches = loaded.HideGlitches;
         foreach (var source in loaded.Sources)
             _sources.Add(new GraphSource(source.Address) { Name = source.Name, Order = source.Order });
@@ -56,9 +55,6 @@ public sealed class MeasurementLog : IDisposable
         }
         _flushTimer = new Timer(_ => Flush(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
     }
-
-    // null = keep everything.
-    public TimeSpan? Retention { get; private set; }
 
     // Leave glitches off the graph (and out of the downloads by default).
     public bool HideGlitches { get; private set; } = true;
@@ -142,23 +138,9 @@ public sealed class MeasurementLog : IDisposable
 
             if (series.Count > MaxPointsPerSeries)
                 series.TrimToCount(MaxPointsPerSeries);
-            if (Retention is { } r)
-                series.TrimBefore(t - r.TotalSeconds);
         }
         if (created || revised)
             StructureChanged?.Invoke();
-    }
-
-    public void SetRetention(TimeSpan? retention)
-    {
-        lock (_gate)
-        {
-            Retention = retention;
-            _pending.Add(new MeasurementStore.SetSetting(MeasurementStore.RetentionKey,
-                retention?.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-            TrimLocked();
-        }
-        StructureChanged?.Invoke();
     }
 
     public void SetHideGlitches(bool hide)
@@ -172,13 +154,6 @@ public sealed class MeasurementLog : IDisposable
             _pending.Add(new MeasurementStore.SetSetting(MeasurementStore.HideGlitchesKey, hide ? "1" : "0"));
         }
         StructureChanged?.Invoke();
-    }
-
-    // Also applies retention to series that have stopped receiving readings.
-    public void TrimNow()
-    {
-        lock (_gate)
-            TrimLocked();
     }
 
     public void Clear()
@@ -230,16 +205,6 @@ public sealed class MeasurementLog : IDisposable
             lock (_gate)
                 _pending.InsertRange(0, ops);
         }
-    }
-
-    private void TrimLocked()
-    {
-        if (Retention is not { } r)
-            return;
-        var cutoff = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 - r.TotalSeconds;
-        foreach (var s in _series)
-            s.TrimBefore(cutoff);
-        _pending.Add(new MeasurementStore.TrimBefore(cutoff));
     }
 
     public void Dispose()

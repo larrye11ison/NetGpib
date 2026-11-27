@@ -30,9 +30,9 @@ _sources = Log.Sources.Where(s => View.IsPresent(s.Address) || @using System.Glo
             }
         </div>
         <div class="graph-tools">
-            <span class="control-label" title="Older readings are discarded, not just scrolled out of view">Keep</span>
-            <Segmented TValue="TimeSpan?" Options="RetentionOptions" Label="RetentionLabel"
-                       Selected="r => r == Log.Retention" OnSelect="SetRetention" AriaLabel="Keep readings for" />
+            <span class="control-label" title="How much of the recording to graph. Only the view: every reading stays recorded and in the downloads.">Show</span>
+            <Segmented TValue="TimeSpan?" Options="WindowOptions" Label="WindowLabel"
+                       Selected="w => w == View.Window" OnSelect="SetWindow" AriaLabel="Graph the last" />
             <label class="graph-check" title="Leave off the graph any reading far outside the recent ones (more than 10× their scatter and 0.01 % of the reading), e.g. one 15 V reading from a 10 V source. Hidden readings are still recorded and can be downloaded.">
                 <input type="checkbox" checked="@Log.HideGlitches" @onchange="e => Log.SetHideGlitches(e.Value is true)" />
                 <span>Hide glitches</span>
@@ -85,7 +85,7 @@ _sources = Log.Sources.Where(s => View.IsPresent(s.Address) || @using System.Glo
 </section>
 
 @code {
-    private static readonly TimeSpan?[] RetentionOptions =
+    private static readonly TimeSpan?[] WindowOptions =
     [
         null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(100), TimeSpan.FromMinutes(1000),
     ];
@@ -168,8 +168,7 @@ _sources = Log.Sources.Where(s => View.IsPresent(s.Address) || @using System.Glo
         if (_graph is null)
             return;
 
-        Log.TrimNow();
-        var retention = Log.Retention?.TotalSeconds;
+        var retention = View.Window?.TotalSeconds;
         var signature = string.Join(";", _plotted.Select(s => s.Key));
 
         if (_resendAll || signature != _signature)
@@ -220,7 +219,12 @@ _sources = Log.Sources.Where(s => View.IsPresent(s.Address) || @using System.Glo
         Refresh();
     }
 
-    private void SetRetention(TimeSpan? retention) => Log.SetRetention(retention);
+    // A longer window needs the readings the graph dropped: send everything again.
+    private void SetWindow(TimeSpan? window)
+    {
+        View.Window = window;
+        _resendAll = true;
+    }
 
     private void Clear()
     {
@@ -262,7 +266,7 @@ _sources = Log.Sources.Where(s => View.IsPresent(s.Address) || @using System.Glo
 
     private static string SeriesLabel(GraphSeries s) => $"{ShortName(s.Instrument)} {s.Channel}";
 
-    private static string RetentionLabel(TimeSpan? r) => r is { } t
+    private static string WindowLabel(TimeSpan? w) => w is { } t
         ? t.TotalMinutes.ToString("0", CultureInfo.InvariantCulture) + " min"
         : "All";
 

@@ -10,6 +10,10 @@ public sealed class GraphView
     public bool GraphVisible { get; set; }
     public HashSet<int> Plotted { get; } = new();
 
+    // How much of the recording the graph shows: the last this-long, or null for all of it.
+    // Only the view: every reading stays recorded.
+    public TimeSpan? Window { get; set; }
+
     public event Action? Changed;
 
     public bool IsPresent(int address) => _present.Contains(address);
