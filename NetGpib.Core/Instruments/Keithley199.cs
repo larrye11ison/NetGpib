@@ -206,6 +206,9 @@ public sealed class Keithley199StreamProtocol(int address) : StreamProtocol(addr
     {
         session.Write("U0X");
         var status = session.Read();
+        // A reading already waiting in the output buffer comes out first (seen once).
+        if (!status.StartsWith("199", StringComparison.Ordinal))
+            status = session.Read();
         // T3/T4 are the modes streaming uses: seen if the app stopped without putting the meter
         // back, so not worth restoring.
         if (status.StartsWith("199", StringComparison.Ordinal) && status.Length > TriggerDigit
@@ -239,7 +242,15 @@ public sealed class Keithley199StreamProtocol(int address) : StreamProtocol(addr
     {
         if ((status & StatusRqs) == 0 || (status & StatusReadingDone) == 0)
             return null;
+        // Read within ~40 ms of the SRQ, a reading takes ~9 ms. Later than that (other
+        // instruments serviced first, someone else holding the bus) the 199 holds the read
+        // until the conversion in progress finishes and returns that one - and raises SRQ for
+        // it, which would make the next read wait a whole conversion too, and so on: the bus
+        // held ~95% of the time. So after a slow read, drop that SRQ.
+        var started = Environment.TickCount64;
         var raw = session.Read();
+        if (Environment.TickCount64 - started > 25)
+            session.SerialPoll();
         return InstrumentReading.Single(Address, "reading", Keithley199.ParseReading(raw), raw);
     }
 }

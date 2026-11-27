@@ -7,22 +7,36 @@ namespace NetGpib.Core.Instruments.Streaming;
 // available) - instead of holding the bus while it measures. Continuous mode sends the next
 // query as soon as an answer has been read.
 //
+// A reading can take several queries, sent one after another (each one's answer read before
+// the next is sent); the answers are joined with ';' for the parser. A compound query such as
+// "MEAS:VOLT?;:MEAS:CURR?" would not do: MAV is set as soon as the first answer is ready, and
+// reading the rest then holds the bus while the instrument measures (~40 ms on the 66332A).
+//
 // While a query is outstanding the instrument can't take other commands (the Fluke 45 drops
 // both and flags a query error), so another component's exchange first cancels it with a
-// device clear (only flushes I/O on these instruments) and the query is sent again afterwards.
+// device clear (only flushes I/O on these instruments) and the reading is started again
+// afterwards.
 public sealed class DeferredQueryProtocol : StreamProtocol
 {
     private const byte StatusMav = 1 << 4;
 
-    private readonly string _query;
+    private readonly string[] _queries;
     private readonly Func<int, string, InstrumentReading> _parse;
+    private readonly List<string> _answers = [];
     private bool _outstanding;
     private bool _resume;
 
     public DeferredQueryProtocol(int address, string query, Func<int, string, InstrumentReading> parse,
+        TimeSpan? patience = null) : this(address, [query], parse, patience)
+    {
+    }
+
+    public DeferredQueryProtocol(int address, IReadOnlyList<string> queries, Func<int, string, InstrumentReading> parse,
         TimeSpan? patience = null) : base(address)
     {
-        _query = query;
+        if (queries.Count == 0)
+            throw new ArgumentException("At least one query is needed.", nameof(queries));
+        _queries = [.. queries];
         _parse = parse;
         Patience = patience ?? TimeSpan.FromSeconds(10);
     }
@@ -34,7 +48,7 @@ public sealed class DeferredQueryProtocol : StreamProtocol
         Cancel(session);
         session.Write("*SRE 16");
         if (mode == StreamMode.Continuous)
-            Send(session);
+            Begin(session);
     }
 
     protected override void Restore(GpibSession session)
@@ -46,18 +60,26 @@ public sealed class DeferredQueryProtocol : StreamProtocol
     public override void Trigger(GpibSession session)
     {
         if (!_outstanding)
-            Send(session);
+            Begin(session);
     }
 
     public override InstrumentReading? Service(GpibSession session, byte status)
     {
         if (!_outstanding || (status & StatusMav) == 0)
             return null;
+        _answers.Add(session.Read().Trim());
+        if (_answers.Count < _queries.Length)
+        {
+            session.Write(_queries[_answers.Count]);
+            return null;
+        }
+
         _outstanding = false;
-        var reading = _parse(Address, session.Read());
+        var raw = string.Join(";", _answers);
+        _answers.Clear();
         if (Mode == StreamMode.Continuous)
-            Send(session);
-        return reading;
+            Begin(session);
+        return _parse(Address, raw);
     }
 
     public override void BeforeExchange(GpibSession session)
@@ -71,7 +93,7 @@ public sealed class DeferredQueryProtocol : StreamProtocol
         // A device clear by the exchange itself also drops an outstanding query - which was
         // already cancelled above, so there's nothing extra to put back.
         if (_resume && Mode != StreamMode.Off)
-            Send(session);
+            Begin(session);
         _resume = false;
     }
 
@@ -80,12 +102,14 @@ public sealed class DeferredQueryProtocol : StreamProtocol
         var wanted = _outstanding || Mode == StreamMode.Continuous;
         Apply(session, Mode);
         if (wanted && !_outstanding)
-            Send(session);
+            Begin(session);
     }
 
-    private void Send(GpibSession session)
+    // Starts a reading from its first query (dropping any half-collected one).
+    private void Begin(GpibSession session)
     {
-        session.Write(_query);
+        _answers.Clear();
+        session.Write(_queries[0]);
         _outstanding = true;
     }
 
@@ -94,6 +118,7 @@ public sealed class DeferredQueryProtocol : StreamProtocol
         if (!_outstanding)
             return;
         _outstanding = false;
+        _answers.Clear();
         session.Clear();
     }
 }

@@ -17,6 +17,15 @@ public sealed class GpibTransport : IDisposable
     private readonly ConcurrentDictionary<int, int> _deviceDescriptors = new();
     private readonly ConcurrentDictionary<int, IServiceRequestHandler> _handlers = new();
     private readonly AutoResetEvent _handlersChanged = new(false);
+
+    // Diagnostics: SRQ dispatcher activity since start.
+    private long _wakeups, _srqWakeups, _unclaimedWakeups, _backoffs;
+    private readonly ConcurrentDictionary<int, long> _claimsByPad = new();
+
+    public string DispatcherCounters() =>
+        $"wakeups {Interlocked.Read(ref _wakeups)}, with SRQ {Interlocked.Read(ref _srqWakeups)}, unclaimed {Interlocked.Read(ref _unclaimedWakeups)}, back-offs {Interlocked.Read(ref _backoffs)}, claims by address "
+        + string.Join(" ", _claimsByPad.OrderBy(c => c.Key).Select(c => $"{c.Key}:{c.Value}"));
+
     private readonly object _initLock = new();
     private readonly string _boardName;
     private int _boardDescriptor = -1;
@@ -113,6 +122,8 @@ public sealed class GpibTransport : IDisposable
             }
 
             var srq = WaitForServiceRequest();
+            Interlocked.Increment(ref _wakeups);
+            if (srq) Interlocked.Increment(ref _srqWakeups);
             if (_stopping)
                 break;
 
@@ -134,7 +145,11 @@ public sealed class GpibTransport : IDisposable
                         if (srq)
                         {
                             var status = session.SerialPoll();
-                            claimed |= (status & StatusRqs) != 0;
+                            if ((status & StatusRqs) != 0)
+                            {
+                                claimed = true;
+                                _claimsByPad.AddOrUpdate(pad, 1, (_, n) => n + 1);
+                            }
                             handler.OnStatus(session, status);
                         }
                         handler.OnTick(session);
@@ -158,10 +173,14 @@ public sealed class GpibTransport : IDisposable
             // checking a few times a second until it goes away.
             if (srq && !claimed)
             {
+                Interlocked.Increment(ref _unclaimedWakeups);
                 if (++unclaimed == 10)
                     Console.Error.WriteLine("GPIB: SRQ is asserted by an instrument that isn't being serviced; polling instead.");
                 if (unclaimed >= 3)
+                {
+                    Interlocked.Increment(ref _backoffs);
                     Thread.Sleep(200);
+                }
             }
             else
             {
@@ -175,14 +194,25 @@ public sealed class GpibTransport : IDisposable
     {
         try
         {
-            NativeGpib.ibtmo(_boardDescriptor, GpibTimeout.T300ms);
-            var status = NativeGpib.ibwait(_boardDescriptor, (int)(IbSta.Srqi | IbSta.Timo));
-            if ((status & (int)IbSta.Err) != 0)
+            // The 82357A doesn't always report an SRQ: with the Keithley 199 and the 66332A both
+            // streaming, the PSU's SRQs went unnoticed until the 199's next one (both ran at the
+            // 199's 5.7/s instead of the PSU's 11/s). The driver reads the SRQ line itself
+            // whenever a wait starts or times out, so wait in short slices: an SRQ the adapter
+            // does report still wakes us at once, and one it misses is seen within ~10 ms.
+            NativeGpib.ibtmo(_boardDescriptor, GpibTimeout.T10ms);
+            var until = Environment.TickCount64 + 300;
+            do
             {
-                Thread.Sleep(100);
-                return false;
-            }
-            return (status & (int)IbSta.Srqi) != 0;
+                var status = NativeGpib.ibwait(_boardDescriptor, (int)(IbSta.Srqi | IbSta.Timo));
+                if ((status & (int)IbSta.Err) != 0)
+                {
+                    Thread.Sleep(100);
+                    return false;
+                }
+                if ((status & (int)IbSta.Srqi) != 0)
+                    return true;
+            } while (Environment.TickCount64 < until && !_stopping);
+            return false;
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {

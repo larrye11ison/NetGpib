@@ -53,11 +53,11 @@ public sealed class Agilent66332A : ScpiInstrumentDriver, IPowerSupply, IStreami
     public Task SetCurrentRangeAsync(Agilent66332aCurrentRange range) =>
         SendCommandAsync(range == Agilent66332aCurrentRange.Low ? "SENS:CURR:RANG MIN" : "SENS:CURR:RANG MAX");
 
-    // Voltage and current in one compound query ("v;i"), answered via SRQ on MAV, so the bus is
-    // free during the ~30 ms acquisition of each. Measurement only - nothing about the output
-    // changes. NOT YET TRIED on the user's supply.
+    // Voltage, then current (the supply digitizes one quantity per acquisition, ~40 ms each),
+    // each answered via SRQ on MAV so the bus is free while it measures. Measurement only -
+    // nothing about the output changes.
     public StreamProtocol CreateStreamProtocol() =>
-        new DeferredQueryProtocol(Address, "MEAS:VOLT?;:MEAS:CURR?", ParseReadback);
+        new DeferredQueryProtocol(Address, ["MEAS:VOLT?", "MEAS:CURR?"], ParseReadback);
 
     public static InstrumentReading ParseReadback(int address, string raw)
     {
