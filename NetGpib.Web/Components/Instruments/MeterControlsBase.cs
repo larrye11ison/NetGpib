@@ -6,7 +6,6 @@ public abstract class MeterControlsBase : InstrumentControlsBase
 {
     protected string? Reading;
     protected bool Overload;
-    protected string? ReadError;
 
     protected abstract IMultimeter Meter { get; }
 
@@ -19,56 +18,25 @@ public abstract class MeterControlsBase : InstrumentControlsBase
     // Graph channel name: should change with the measurement function (e.g. "DC V", "AC V").
     protected abstract string PlotChannel { get; }
 
+    // Shown under the readout.
+    protected string? ReadError => StreamError;
+
     protected void ToggleLive()
     {
-        if (Reader.IsRunning)
+        if (IsLive)
         {
-            StopLive();
+            StopStreaming();
             return;
         }
 
-        ReadError = null;
-        StartLive(async ct =>
+        StartStreaming(Meter, reading =>
         {
-            string text;
-            bool overload;
-            double? value = null;
-            try
-            {
-                value = await Meter.MeasureAsync();
-                text = ReadingFormat.Fixed(value.Value, SignificantDigits);
-                overload = false;
-            }
-            catch (MultimeterOverloadException)
-            {
-                text = "OVLD";
-                overload = true;
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
-            {
-                await InvokeAsync(() =>
-                {
-                    ReadError = $"Read failed: {ex.Message}";
-                    StateHasChanged();
-                });
-                await Task.Delay(250, ct);
-                return;
-            }
-
-            if (ct.IsCancellationRequested)
-                return;
-
-            await InvokeAsync(() =>
-            {
-                var hadError = ReadError is not null;
-                Reading = text;
-                Overload = overload;
-                ReadError = null;
-                Plot(PlotChannel, Unit, value);
-                RecordReading(overload ? text : $"{text} {Unit}".TrimEnd(), overload);
-                if (hadError)
-                    StateHasChanged(); // make sure a cleared error disappears even if throttled
-            });
+            var value = reading.Find("reading")?.Value;
+            var text = value is { } v ? ReadingFormat.Fixed(v, SignificantDigits) : "OVLD";
+            Reading = text;
+            Overload = value is null;
+            Plot(PlotChannel, Unit, value);
+            RecordReading(Overload ? text : $"{text} {Unit}".TrimEnd(), Overload);
         });
     }
 }

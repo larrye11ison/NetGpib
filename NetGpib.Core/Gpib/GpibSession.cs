@@ -53,7 +53,18 @@ public sealed class GpibSession
     // Selected Device Clear (SDC) - bus-level reset of the device's message exchange: flushes
     // its input buffer and any unread reply. On IEEE 488.2 instruments it does not change
     // settings; on some older instruments it can reset to power-on state.
-    public void Clear() => Check(NativeGpib.ibclr(_ud), "ibclr");
+    public void Clear()
+    {
+        ClearIssued = true;
+        Check(NativeGpib.ibclr(_ud), "ibclr");
+    }
+
+    // Set once Clear() has been called in this session, so an instrument that's streaming
+    // readings can tell that it may have lost its setup (older meters reset on a device clear).
+    public bool ClearIssued { get; internal set; }
+
+    // Group Execute Trigger (GET), addressed to this device only.
+    public void Trigger() => Check(NativeGpib.ibtrg(_ud), "ibtrg");
 
     public void SetTimeout(int timeoutCode) => NativeGpib.ibtmo(_ud, timeoutCode);
 

@@ -1,5 +1,6 @@
 using NetGpib.Core.Discovery;
 using NetGpib.Core.Gpib;
+using NetGpib.Core.Instruments.Streaming;
 using NetGpib.Core.Programmes;
 using NetGpib.Core.Programmes.Storage;
 using NetGpib.Web.Components;
@@ -23,9 +24,11 @@ builder.Services.AddSingleton(_ => new BenchLayoutStore(
     Path.Combine(builder.Environment.ContentRootPath, "bench-layout.json")));
 builder.Services.AddSingleton(_ => new ProgrammeStore(
     Path.Combine(builder.Environment.ContentRootPath, "programmes.json")));
+// One reading stream per instrument, shared by every browser session and any running programme.
+builder.Services.AddSingleton<InstrumentStreams>();
 // Runs live here, not in a browser session, so a test carries on with the page closed.
 builder.Services.AddSingleton(sp => ProgrammeRunner.ForBus(
-    sp.GetRequiredService<GpibTransport>(), sp.GetRequiredService<GpibBusScanner>(),
+    sp.GetRequiredService<GpibTransport>(), sp.GetRequiredService<GpibBusScanner>(), sp.GetRequiredService<InstrumentStreams>(),
     Path.Combine(builder.Environment.ContentRootPath, "runs")));
 
 var app = builder.Build();
@@ -67,8 +70,12 @@ app.MapGet("/runs/{id:guid}/download/xlsx", async (Guid id, ProgrammeRunner runn
 });
 
 // Don't leave a battery on charge because the service was restarted: stop any running
-// programme (which turns outputs off) before the GPIB transport is torn down.
+// programme (which turns outputs off) before the GPIB transport is torn down. Then put any
+// instrument that's streaming readings back in its normal trigger mode.
 app.Lifetime.ApplicationStopping.Register(() =>
-    app.Services.GetRequiredService<ProgrammeRunner>().StopAndWait(TimeSpan.FromSeconds(20)));
+{
+    app.Services.GetRequiredService<ProgrammeRunner>().StopAndWait(TimeSpan.FromSeconds(20));
+    app.Services.GetRequiredService<InstrumentStreams>().StopAll(TimeSpan.FromSeconds(5));
+});
 
 app.Run();

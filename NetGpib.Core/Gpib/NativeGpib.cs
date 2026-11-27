@@ -37,6 +37,15 @@ internal static partial class NativeGpib
     [LibraryImport(LibGpib)]
     public static partial int ibtmo(int ud, int timeout);
 
+    // int ibwait(int ud, int status_mask) - on a board descriptor, waits (up to the board's
+    // timeout) for any of the given ibsta bits, e.g. SRQI | TIMO for "a device wants service".
+    [LibraryImport(LibGpib)]
+    public static partial int ibwait(int ud, int statusMask);
+
+    // int ibtrg(int ud) - Group Execute Trigger (GET) to one device.
+    [LibraryImport(LibGpib)]
+    public static partial int ibtrg(int ud);
+
     [LibraryImport(LibGpib)]
     public static partial int ibonl(int ud, int online);
 

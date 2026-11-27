@@ -1,5 +1,6 @@
 using System.Globalization;
 using NetGpib.Core.Gpib;
+using NetGpib.Core.Instruments.Streaming;
 using NetGpib.Core.Instruments.Errors;
 
 namespace NetGpib.Core.Instruments;
@@ -98,7 +99,7 @@ public sealed record Fluke45State(
     Fluke45Rate Rate,
     Fluke45Function? Secondary);
 
-public sealed class Fluke45 : InstrumentDriverBase, IMultimeter
+public sealed class Fluke45 : InstrumentDriverBase, IMultimeter, IStreamingInstrument
 {
     public Fluke45(GpibTransport transport, int address) : base(transport, address)
     {
@@ -217,5 +218,28 @@ public sealed class Fluke45 : InstrumentDriverBase, IMultimeter
         if (reading.IsOverload)
             throw new MultimeterOverloadException();
         return reading.Value;
+    }
+
+    // MEAS? answers after the next measurement completes, with both displays when the
+    // secondary is on. Checked on the user's meter: MAV raises SRQ when the answer is ready, and
+    // a device clear cancels an outstanding MEAS? without flagging an error. Stays on internal
+    // trigger, so "triggered" means "the next measurement from now" - at most two conversions.
+    public StreamProtocol CreateStreamProtocol() =>
+        new DeferredQueryProtocol(Address, "MEAS?", ParseDisplays);
+
+    // "+1.2345E+0" or "+1.2345E+0,+6.7890E+3". Raw keeps the meter's own digits.
+    public static InstrumentReading ParseDisplays(int address, string raw)
+    {
+        var parts = raw.Split(',', StringSplitOptions.TrimEntries);
+        var values = new List<ReadingValue> { Value("primary", parts[0]) };
+        if (parts.Length > 1)
+            values.Add(Value("secondary", parts[1]));
+        return new InstrumentReading(address, DateTimeOffset.Now, values);
+
+        static ReadingValue Value(string key, string text)
+        {
+            var r = Fluke45Reading.Parse(text);
+            return new ReadingValue(key, r.IsOverload || r.IsUnderload ? null : r.Value, text);
+        }
     }
 }

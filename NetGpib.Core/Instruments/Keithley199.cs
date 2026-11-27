@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using NetGpib.Core.Gpib;
+using NetGpib.Core.Instruments.Streaming;
 
 namespace NetGpib.Core.Instruments;
 
@@ -85,7 +86,7 @@ public static class Keithley199Ranges
     };
 }
 
-public sealed class Keithley199 : InstrumentDriverBase, IMultimeter
+public sealed class Keithley199 : InstrumentDriverBase, IMultimeter, IStreamingInstrument
 {
     // Pulls the last signed decimal/exponential token out of the response, tolerant of
     // whatever status/function prefix letters precede it (e.g. "NDCV-000.0002E+0") -
@@ -155,9 +156,12 @@ public sealed class Keithley199 : InstrumentDriverBase, IMultimeter
         _ => throw new NotSupportedException($"Keithley 199 does not support {function}"),
     });
 
-    public async Task<double> MeasureAsync()
+    public async Task<double> MeasureAsync() =>
+        ParseReading(await Transport.ReadAsync(Address)) ?? throw new MultimeterOverloadException();
+
+    // null = overload.
+    public static double? ParseReading(string raw)
     {
-        var raw = await Transport.ReadAsync(Address);
         var match = ValueToken.Match(raw);
         if (!match.Success)
             throw new IOException($"Could not parse a reading from Keithley 199 response: '{raw}'");
@@ -167,9 +171,75 @@ public sealed class Keithley199 : InstrumentDriverBase, IMultimeter
         // Overflow sentinel TBD empirically - if the magnitude is implausibly large (matching
         // the family of ~9.9E+9-style sentinels used by this era of bench DMM), surface it the
         // same way as the 3478A rather than showing a nonsense number.
-        if (Math.Abs(value) >= 9.9e9)
-            throw new MultimeterOverloadException();
+        return Math.Abs(value) >= 9.9e9 ? null : value;
+    }
 
-        return value;
+    public StreamProtocol CreateStreamProtocol() => new Keithley199StreamProtocol(Address);
+}
+
+// Streaming on the 199 (checked on the user's meter): SRQ on "reading done" (M8), status byte
+// bit 3. Continuous mode uses T4 (continuous, started by X): the meter converts back to back
+// (~175 ms each at 5½ digits) and a read after SRQ takes ~9 ms. The talk-triggered modes it
+// would otherwise be in (T0/T1, or the user's T6) hold the bus for the whole ~170 ms
+// conversion on every read. Triggered mode is T3 (one-shot on GET): ~0.7 s from GET to SRQ.
+//
+// A device clear resets the 199 to its defaults, SRQ mask included, so the base class sets it
+// up again after one.
+public sealed class Keithley199StreamProtocol(int address) : StreamProtocol(address)
+{
+    private const byte StatusRqs = 1 << 6;
+    private const byte StatusReady = 1 << 4;
+    private const byte StatusReadingDone = 1 << 3;
+
+    // Position of the trigger mode (T) digit in the U0 machine status word, e.g.
+    // "1991000000000010000000160000000001" is T6. Found by setting each mode and reading U0.
+    private const int TriggerDigit = 23;
+
+    // The user's setting, and one that plain (pull) reads work with.
+    private int _normalTrigger = (int)Keithley199Trigger.ContinuousOnExternal;
+
+    // A triggered reading takes ~0.7 s, so a lost one is retried well within a programme's
+    // reading timeout.
+    public override TimeSpan Patience => Mode == StreamMode.Triggered ? TimeSpan.FromSeconds(3) : TimeSpan.FromSeconds(10);
+
+    protected override void OnFirstStart(GpibSession session)
+    {
+        session.Write("U0X");
+        var status = session.Read();
+        // T3/T4 are the modes streaming uses: seen if the app stopped without putting the meter
+        // back, so not worth restoring.
+        if (status.StartsWith("199", StringComparison.Ordinal) && status.Length > TriggerDigit
+            && char.IsDigit(status[TriggerDigit]) && status[TriggerDigit] is not ('3' or '4'))
+            _normalTrigger = status[TriggerDigit] - '0';
+    }
+
+    protected override void Apply(GpibSession session, StreamMode mode)
+    {
+        session.Write("M8X");
+        session.Write(mode == StreamMode.Continuous ? "T4X" : "T3X");
+    }
+
+    protected override void Restore(GpibSession session)
+    {
+        session.Write("M0X");
+        session.Write($"T{_normalTrigger}X");
+        session.SerialPoll(); // drop the last SRQ
+    }
+
+    // A GET that arrives while the meter is still processing a command (e.g. the T3X that put it
+    // in this mode) is ignored, so wait for the "ready" status bit first - usually already set.
+    public override void Trigger(GpibSession session)
+    {
+        for (var i = 0; i < 100 && (session.SerialPoll() & StatusReady) == 0; i++)
+            Thread.Sleep(10);
+        session.Trigger();
+    }
+
+    public override InstrumentReading? Service(GpibSession session, byte status)
+    {
+        if ((status & StatusRqs) == 0 || (status & StatusReadingDone) == 0)
+            return null;
+        var raw = session.Read();
+        return InstrumentReading.Single(Address, "reading", Keithley199.ParseReading(raw), raw);
     }
 }

@@ -1,4 +1,6 @@
 using Microsoft.AspNetCore.Components;
+using NetGpib.Core.Instruments;
+using NetGpib.Core.Instruments.Streaming;
 using NetGpib.Web.Components.Graph;
 
 namespace NetGpib.Web.Components.Instruments;
@@ -17,13 +19,20 @@ public abstract class InstrumentControlsBase : ComponentBase, IDisposable
     [Parameter] public string? InstrumentName { get; set; }
 
     [Inject] protected MeasurementLog Log { get; set; } = default!;
+    [Inject] protected InstrumentStreams Streams { get; set; } = default!;
 
-    protected readonly ContinuousReader Reader = new();
     protected readonly ReadingStats Stats = new();
     protected bool Busy;
     protected string? CommandError;
 
-    protected bool IsLive => Reader.IsRunning;
+    // Why readings aren't arriving (from the stream), or null.
+    protected string? StreamError;
+
+    private InstrumentStream? _stream;
+    private InstrumentStream.Lease? _lease;
+    private Action<InstrumentReading>? _onReading;
+
+    protected bool IsLive => _lease is not null;
 
     // Runs a GPIB command from a UI action: never lets an exception escape (which would tear
     // down the Blazor circuit), and only applies the UI state change once the command
@@ -47,8 +56,8 @@ public abstract class InstrumentControlsBase : ComponentBase, IDisposable
         }
     }
 
-    // Call from inside InvokeAsync after updating the reading fields. Every reading is counted;
-    // the page is only re-rendered when the throttle allows (~20/s).
+    // Call from the reading handler after updating the reading fields. Every reading is
+    // counted; the page is only re-rendered when the throttle allows (~20/s).
     protected void RecordReading(string compactText, bool fault = false)
     {
         Stats.Record();
@@ -65,18 +74,73 @@ public abstract class InstrumentControlsBase : ComponentBase, IDisposable
     protected void Plot(string channel, string unit, double? value) =>
         Log.Record(Address, InstrumentName ?? $"GPIB {Address}", channel, unit, value);
 
-    protected void StartLive(Func<CancellationToken, Task> iteration)
+    // Run button: the instrument measures continuously and pushes every reading (SRQ), shared
+    // with anyone else watching it. onReading runs on the component's dispatcher.
+    protected void StartStreaming(IInstrumentDriver driver, Action<InstrumentReading> onReading)
     {
+        if (_lease is not null)
+            return;
+
+        var stream = Streams.For(driver);
+        if (stream is null)
+        {
+            StreamError = "Readings from this instrument are already being streamed as a different instrument type.";
+            return;
+        }
+
         Stats.Reset();
+        StreamError = stream.Error;
+        _stream = stream;
+        _onReading = onReading;
+        stream.Reading += OnStreamReading;
+        stream.StateChanged += OnStreamStateChanged;
+        _lease = stream.Run();
         Live.SetRunning(true);
-        Reader.Start(iteration);
     }
 
-    protected void StopLive()
+    protected void StopStreaming()
     {
-        Reader.Stop();
+        if (_stream is { } stream)
+        {
+            stream.Reading -= OnStreamReading;
+            stream.StateChanged -= OnStreamStateChanged;
+        }
+        _lease?.Dispose();
+        _lease = null;
+        _stream = null;
+        _onReading = null;
+        StreamError = null;
         Live.SetRunning(false);
     }
 
-    public virtual void Dispose() => Reader.Stop();
+    private void OnStreamReading(InstrumentReading reading)
+    {
+        var handler = _onReading;
+        if (handler is null)
+            return;
+        _ = InvokeAsync(() =>
+        {
+            if (_lease is null)
+                return;
+            var hadError = StreamError is not null;
+            StreamError = null;
+            handler(reading);
+            if (hadError)
+                StateHasChanged(); // make sure a cleared error disappears even if throttled
+        });
+    }
+
+    private void OnStreamStateChanged()
+    {
+        var error = _stream?.Error;
+        _ = InvokeAsync(() =>
+        {
+            if (_lease is null || StreamError == error)
+                return;
+            StreamError = error;
+            StateHasChanged();
+        });
+    }
+
+    public virtual void Dispose() => StopStreaming();
 }

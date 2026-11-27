@@ -1,5 +1,6 @@
 using System.Globalization;
 using NetGpib.Core.Gpib;
+using NetGpib.Core.Instruments.Streaming;
 
 namespace NetGpib.Core.Instruments;
 
@@ -93,7 +94,7 @@ public static class Hp3478aRanges
     };
 }
 
-public sealed class Hp3478A : InstrumentDriverBase, IMultimeter
+public sealed class Hp3478A : InstrumentDriverBase, IMultimeter, IStreamingInstrument
 {
     public Hp3478A(GpibTransport transport, int address) : base(transport, address)
     {
@@ -143,13 +144,51 @@ public sealed class Hp3478A : InstrumentDriverBase, IMultimeter
     // The 3478A's documented overload sentinel for whatever function/range is active.
     private const string OverloadSentinel = "+9.99999E+9";
 
-    public async Task<double> MeasureAsync()
-    {
-        var raw = await Transport.ReadAsync(Address);
-        var trimmed = raw.Trim();
-        if (trimmed == OverloadSentinel)
-            throw new MultimeterOverloadException();
+    public async Task<double> MeasureAsync() =>
+        ParseReading(await Transport.ReadAsync(Address)) ?? throw new MultimeterOverloadException();
 
-        return double.Parse(trimmed, CultureInfo.InvariantCulture);
+    // null = overload.
+    public static double? ParseReading(string raw)
+    {
+        var trimmed = raw.Trim();
+        return trimmed == OverloadSentinel ? null : double.Parse(trimmed, CultureInfo.InvariantCulture);
+    }
+
+    public StreamProtocol CreateStreamProtocol() => new Hp3478aStreamProtocol(Address);
+}
+
+// Streaming on the 3478A, from the manual's SRQ mask (two octal digits after "M"; 01 = data
+// ready) and serial poll byte (bit 0 = data ready), as used by pyAsyncHP3478A. Continuous mode
+// is internal trigger (T1); triggered mode holds (T4) and takes a single reading on "T3".
+// "K" clears the serial poll register (e.g. the power-on SRQ bit). NOT YET TRIED on the
+// user's meter. A device clear resets it to power-on, so the base class sets it up again.
+public sealed class Hp3478aStreamProtocol(int address) : StreamProtocol(address)
+{
+    private const byte StatusRqs = 1 << 6;
+    private const byte StatusDataReady = 1 << 0;
+
+    protected override void Apply(GpibSession session, StreamMode mode)
+    {
+        session.Write("K");
+        session.Write("M01");
+        session.Write(mode == StreamMode.Continuous ? "T1" : "T4");
+    }
+
+    // Internal trigger is what the pull reads (and the front panel) expect.
+    protected override void Restore(GpibSession session)
+    {
+        session.Write("M00");
+        session.Write("T1");
+        session.Write("K");
+    }
+
+    public override void Trigger(GpibSession session) => session.Write("T3");
+
+    public override InstrumentReading? Service(GpibSession session, byte status)
+    {
+        if ((status & StatusRqs) == 0 || (status & StatusDataReady) == 0)
+            return null;
+        var raw = session.Read();
+        return InstrumentReading.Single(Address, "reading", Hp3478A.ParseReading(raw), raw.Trim());
     }
 }

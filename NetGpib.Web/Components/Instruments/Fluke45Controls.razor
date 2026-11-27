@@ -20,9 +20,9 @@
         <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive" disabled="@(_state is null)">
             @(IsLive ? "Stop" : "Run")
         </button>
-        @if (_readError is not null)
+        @if (StreamError is not null)
         {
-            <p class="inline-error">@_readError</p>
+            <p class="inline-error">@StreamError</p>
         }
     </div>
 
@@ -95,7 +95,6 @@
     private Fluke45State? _state;
     private Shown? _primary;
     private Shown? _secondary;
-    private string? _readError;
 
     protected override Task OnInitializedAsync() => RefreshStateAsync();
 
@@ -207,56 +206,35 @@
             _secondary = null;
         });
 
+    // Run: the meter answers MEAS? via SRQ as each measurement completes, both displays at once.
     private void ToggleLive()
     {
-        if (Reader.IsRunning)
+        if (IsLive)
         {
-            StopLive();
+            StopStreaming();
             return;
         }
 
-        _readError = null;
-        StartLive(async ct =>
+        StartStreaming(Driver, reading =>
         {
-            Fluke45Reading primary;
-            Fluke45Reading? secondary;
-            try
-            {
-                (primary, secondary) = await Driver.MeasureDisplaysAsync();
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
-            {
-                await InvokeAsync(() =>
-                {
-                    _readError = $"Read failed: {ex.Message}";
-                    StateHasChanged();
-                });
-                await Task.Delay(250, ct);
+            var primary = reading.Find("primary");
+            var secondary = reading.Find("secondary");
+            if (primary is null)
                 return;
-            }
-
-            if (ct.IsCancellationRequested)
-                return;
-
-            await InvokeAsync(() =>
+            var p = Fluke45Reading.Parse(primary.Raw);
+            Fluke45Reading? s = secondary is null ? null : Fluke45Reading.Parse(secondary.Raw);
+            _primary = Format(p, _state?.Function);
+            _secondary = s is { } sv ? Format(sv, _state?.Secondary) : null;
+            if (_state is { } st)
             {
-                var hadError = _readError is not null;
-                _primary = Format(primary, _state?.Function);
-                _secondary = secondary is { } s ? Format(s, _state?.Secondary) : null;
-                _readError = null;
-                if (_state is { } st)
-                {
-                    Plot(FunctionLabel(st.Function), BaseUnit(st.Function), PlotValue(primary));
-                    if (secondary is { } s2 && st.Secondary is { } secFn)
-                        Plot($"2nd {FunctionLabel(secFn)}", BaseUnit(secFn), PlotValue(s2));
-                }
-                var compact = $"{_primary.Text} {_primary.Unit}".TrimEnd();
-                if (_secondary is { } sec)
-                    compact += $" · {sec.Text} {sec.Unit}".TrimEnd();
-                RecordReading(compact, _primary.Fault);
-                if (hadError)
-                    StateHasChanged();
-            });
+                Plot(FunctionLabel(st.Function), BaseUnit(st.Function), PlotValue(p));
+                if (s is { } s2 && st.Secondary is { } secFn)
+                    Plot($"2nd {FunctionLabel(secFn)}", BaseUnit(secFn), PlotValue(s2));
+            }
+            var compact = $"{_primary.Text} {_primary.Unit}".TrimEnd();
+            if (_secondary is { } sec)
+                compact += $" · {sec.Text} {sec.Unit}".TrimEnd();
+            RecordReading(compact, _primary.Fault);
         });
     }
 }

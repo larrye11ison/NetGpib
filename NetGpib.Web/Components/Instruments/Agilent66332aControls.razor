@@ -18,9 +18,9 @@
         <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive">
             @(IsLive ? "Stop readback" : "Run readback")
         </button>
-        @if (_readError is not null)
+        @if (StreamError is not null)
         {
-            <p class="inline-error">@_readError</p>
+            <p class="inline-error">@StreamError</p>
         }
     </div>
 
@@ -107,7 +107,6 @@
 
     private string? _measuredVoltage;
     private string? _measuredCurrent;
-    private string? _readError;
 
     protected override Task OnInitializedAsync() => RefreshStateAsync();
 
@@ -218,80 +217,61 @@
         });
     }
 
+    // Run readback: voltage and current in one query, answered via SRQ, so the bus isn't held
+    // while the supply acquires.
     private void ToggleLive()
     {
-        if (Reader.IsRunning)
+        if (IsLive)
         {
-            StopLive();
+            StopStreaming();
             return;
         }
 
-        _readError = null;
-        StartLive(async ct =>
+        StartStreaming(Driver, reading =>
         {
-            double volts, amps;
-            try
-            {
-                volts = (await Driver.MeasureVoltageAsync()).Volts;
-                amps = (await Driver.MeasureCurrentAsync()).Amperes;
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
-            {
-                await InvokeAsync(() =>
-                {
-                    _readError = $"Readback failed: {ex.Message}";
-                    StateHasChanged();
-                });
-                await Task.Delay(250, ct);
-                return;
-            }
-
-            if (ct.IsCancellationRequested)
+            if (reading.Find("voltage")?.Value is not { } volts || reading.Find("current")?.Value is not { } amps)
                 return;
 
-            // Auto range: switch and re-measure rather than show a reading taken on the
-            // wrong range (pinned at 20 mA, or coarse on the 5 A range). Skipped while a
-            // user command is in flight so the two don't fight over the range.
+            // Auto range: switch rather than show a reading taken on the wrong range (pinned at
+            // 20 mA, or coarse on the 5 A range); readings until the switch is done are dropped.
+            if (_switchingRange)
+                return;
             if (_autoRange && !Busy && AutoRangeTarget(amps) is { } target)
             {
-                try
-                {
-                    await Driver.SetCurrentRangeAsync(target);
-                }
-                catch (Exception ex) when (!ct.IsCancellationRequested)
-                {
-                    await InvokeAsync(() =>
-                    {
-                        _readError = $"Auto range switch failed: {ex.Message}";
-                        StateHasChanged();
-                    });
-                    await Task.Delay(250, ct);
-                    return;
-                }
-                await InvokeAsync(() =>
-                {
-                    ApplyRange(target);
-                    StateHasChanged();
-                });
+                _ = SwitchRangeAsync(target);
                 return;
             }
 
-            await InvokeAsync(() =>
-            {
-                _measuredVoltage = volts.ToString("F3", CultureInfo.InvariantCulture);
-                _measuredCurrent = FormatCurrent(amps);
-                _currentSaturated = IsLowRange && Math.Abs(amps) >= LowRangeSaturationAmps;
-                // Graphed in amps whatever the range; a reading pinned at the low range's
-                // limit isn't a real value, so it's a gap.
-                Plot("Voltage", "V", volts);
-                Plot("Current", "A", _currentSaturated ? null : amps);
-                var hadError = _readError is not null;
-                _readError = null;
-                RecordReading($"{_measuredVoltage} V · {_measuredCurrent} {CurrentUnit}");
-                if (hadError)
-                    StateHasChanged();
-            });
+            _measuredVoltage = volts.ToString("F3", CultureInfo.InvariantCulture);
+            _measuredCurrent = FormatCurrent(amps);
+            _currentSaturated = IsLowRange && Math.Abs(amps) >= LowRangeSaturationAmps;
+            // Graphed in amps whatever the range; a reading pinned at the low range's
+            // limit isn't a real value, so it's a gap.
+            Plot("Voltage", "V", volts);
+            Plot("Current", "A", _currentSaturated ? null : amps);
+            RecordReading($"{_measuredVoltage} V · {_measuredCurrent} {CurrentUnit}");
         });
+    }
+
+    private bool _switchingRange;
+
+    private async Task SwitchRangeAsync(Agilent66332aCurrentRange target)
+    {
+        _switchingRange = true;
+        try
+        {
+            await Driver.SetCurrentRangeAsync(target);
+            ApplyRange(target);
+        }
+        catch (Exception ex)
+        {
+            CommandError = $"Auto range switch failed: {ex.Message}";
+        }
+        finally
+        {
+            _switchingRange = false;
+            StateHasChanged();
+        }
     }
 
     private static bool TryParse(string? text, out double value) =>

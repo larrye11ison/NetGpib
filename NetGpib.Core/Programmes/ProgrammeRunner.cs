@@ -3,6 +3,7 @@ using NetGpib.Core.Discovery;
 using NetGpib.Core.Gpib;
 using NetGpib.Core.Instruments;
 using NetGpib.Core.Instruments.Catalog;
+using NetGpib.Core.Instruments.Streaming;
 using NetGpib.Core.Programmes.Storage;
 
 namespace NetGpib.Core.Programmes;
@@ -25,23 +26,27 @@ public sealed class ProgrammeRunner
     private readonly string _runsDirectory;
     private readonly Func<InstrumentRef, Task<string?>> _checkInstrument;
     private readonly Func<InstrumentRef, IInstrumentDriver> _createDriver;
+    private readonly Func<IInstrumentDriver, InstrumentStream?> _streamFor;
     private readonly object _gate = new();
     private readonly List<ProgrammeRun> _runs = new();
     private ProgrammeRun? _active;
     private bool _starting;
 
     // checkInstrument returns why an instrument can't be used (null = fine); createDriver makes
-    // the driver a run talks to it through. ForBus wires both to the real GPIB bus.
+    // the driver a run talks to it through; streamFor gives the instrument's reading stream, for
+    // those that push readings (null = read by querying it). ForBus wires them to the GPIB bus.
     public ProgrammeRunner(string runsDirectory, Func<InstrumentRef, Task<string?>> checkInstrument,
-        Func<InstrumentRef, IInstrumentDriver> createDriver)
+        Func<InstrumentRef, IInstrumentDriver> createDriver, Func<IInstrumentDriver, InstrumentStream?>? streamFor = null)
     {
         _runsDirectory = runsDirectory;
         _checkInstrument = checkInstrument;
         _createDriver = createDriver;
+        _streamFor = streamFor ?? (_ => null);
         _runs.AddRange(RunHistory.Load(runsDirectory, message => Console.Error.WriteLine(message)));
     }
 
-    public static ProgrammeRunner ForBus(GpibTransport transport, GpibBusScanner scanner, string runsDirectory) =>
+    public static ProgrammeRunner ForBus(GpibTransport transport, GpibBusScanner scanner, InstrumentStreams streams,
+        string runsDirectory) =>
         new(runsDirectory,
             async instrument =>
             {
@@ -53,7 +58,8 @@ public sealed class ProgrammeRunner
                     ? null
                     : $"GPIB {instrument.Address} is {found.DisplayName ?? "an unknown instrument"}, but the programme expects the {expected}.";
             },
-            instrument => instrument.Definition!.CreateDriver(transport, instrument.Address));
+            instrument => instrument.Definition!.CreateDriver(transport, instrument.Address),
+            streams.For);
 
     // Raised when a run starts or ends.
     public event Action? RunsChanged;
@@ -173,11 +179,27 @@ public sealed class ProgrammeRunner
         if (template.Settings.Count > 0)
             run.Log($"Settings: {template.ProgrammeArgs(programme.Settings).Describe()}.");
 
+        // Instruments that push readings are kept in triggered mode for the whole run: each
+        // sample triggers them all at once and collects the readings as they arrive.
+        var streams = new Dictionary<int, InstrumentStream>();
+        var holds = new List<InstrumentStream.Lease>();
         try
         {
             foreach (var instrument in programme.UsedInstruments())
                 if (instrument.Definition?.Catalog.Prepare is { } prepare)
                     await prepare(drivers[instrument.Address]);
+
+            var measured = programme.Phases.Where(p => p.Enabled)
+                .SelectMany(p => p.Channels)
+                .Where(c => c.Instrument is not null)
+                .Select(c => c.Instrument!.Address)
+                .ToHashSet();
+            foreach (var (address, driver) in drivers.Where(d => measured.Contains(d.Key)))
+                if (_streamFor(driver) is { } stream)
+                {
+                    streams[address] = stream;
+                    holds.Add(stream.Hold());
+                }
 
             var index = 0;
             foreach (var phase in programme.Phases.Where(p => p.Enabled))
@@ -192,7 +214,8 @@ public sealed class ProgrammeRunner
                     binding,
                     new PhaseChannel(binding.Key, ChannelLabel(template, binding), ChannelUnit(template, binding), i),
                     drivers[binding.Instrument!.Address],
-                    binding.Instrument.Definition!.Catalog.FindMeasurement(binding.MeasurementKey)!)).ToList();
+                    binding.Instrument.Definition!.Catalog.FindMeasurement(binding.MeasurementKey)!,
+                    streams.GetValueOrDefault(binding.Instrument.Address))).ToList();
 
                 var description = type.Summarize(settings);
                 current = run.AddPhase(new PhaseRecord(index, name, type.Key, type.DisplayName, description,
@@ -257,6 +280,19 @@ public sealed class ProgrammeRunner
             }
         }
 
+        // Meters back to their normal trigger mode (unless a bench card is still streaming).
+        foreach (var hold in holds)
+        {
+            try
+            {
+                await hold.DisposeAsync();
+            }
+            catch (Exception ex)
+            {
+                run.Log($"Couldn't stop readings from GPIB {hold.Stream.Address}: {ex.Message}", isError: true);
+            }
+        }
+
         lock (_gate)
             _active = null;
         run.Finish(final, error);
@@ -306,7 +342,15 @@ public sealed class ProgrammeRunner
         return safe.Length == 0 ? "programme" : safe;
     }
 
-    private sealed record ActiveChannel(ChannelBinding Binding, PhaseChannel Channel, IInstrumentDriver Driver, InstrumentMeasurement Measurement);
+    private sealed record ActiveChannel(ChannelBinding Binding, PhaseChannel Channel, IInstrumentDriver Driver,
+        InstrumentMeasurement Measurement, InstrumentStream? Stream)
+    {
+        public double? Scaled(double? raw) => raw is { } v ? v * Binding.Scale + Binding.Offset : null;
+    }
+
+    // A triggered reading can take a while (the Keithley 199 needs ~0.7 s; the Fluke 45 on slow
+    // rate up to two conversions, ~0.8 s); this is for one that never comes.
+    private static readonly TimeSpan StreamReadingTimeout = TimeSpan.FromSeconds(10);
 
     private sealed class PhaseContext : IPhaseContext
     {
@@ -358,19 +402,21 @@ public sealed class ProgrammeRunner
 
                 var time = DateTimeOffset.Now;
                 _lastSample = time;
+
+                // Every instrument at once: each measures while the others do, and the bus is
+                // only busy while a finished reading is transferred.
+                var results = await Task.WhenAll(_channels
+                    .GroupBy(c => c.Driver.Address)
+                    .Select(g => ReadInstrumentAsync(g.ToList())));
+                Cancellation.ThrowIfCancellationRequested();
+
                 var values = new Dictionary<string, double?>();
                 string? failure = null;
-                foreach (var channel in _channels)
+                foreach (var result in results)
                 {
-                    try
-                    {
-                        values[channel.Binding.Key] = await ReadAsync(channel);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        failure = $"{channel.Channel.Label}: {ex.Message}";
-                        break;
-                    }
+                    failure ??= result.Failure;
+                    foreach (var (key, value) in result.Values)
+                        values[key] = value;
                 }
 
                 if (failure is null)
@@ -387,15 +433,51 @@ public sealed class ProgrammeRunner
             }
         }
 
+        private sealed record InstrumentResult(Dictionary<string, double?> Values, string? Failure);
+
+        // The channels of one instrument: a single pushed reading covers them all; otherwise
+        // each is queried in turn.
+        private async Task<InstrumentResult> ReadInstrumentAsync(List<ActiveChannel> channels)
+        {
+            var values = new Dictionary<string, double?>();
+            var current = channels[0];
+            try
+            {
+                if (current.Stream is { } stream)
+                {
+                    var reading = await RetryAsync(() => stream.ReadAsync(StreamReadingTimeout, Cancellation));
+                    foreach (var channel in channels)
+                    {
+                        current = channel;
+                        var value = reading.Find(channel.Measurement.Key)
+                            ?? throw new InvalidOperationException($"the instrument's readings have no {channel.Measurement.Label.ToLowerInvariant()} (is it switched on?)");
+                        values[channel.Binding.Key] = channel.Scaled(value.Value);
+                    }
+                }
+                else
+                {
+                    foreach (var channel in channels)
+                    {
+                        current = channel;
+                        values[channel.Binding.Key] = channel.Scaled(await RetryAsync(() => channel.Measurement.Read(channel.Driver)));
+                    }
+                }
+                return new InstrumentResult(values, null);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return new InstrumentResult(values, $"{current.Channel.Label}: {ex.Message}");
+            }
+        }
+
         // A couple of quick retries ride out a one-off bus hiccup.
-        private async Task<double?> ReadAsync(ActiveChannel channel)
+        private async Task<T> RetryAsync<T>(Func<Task<T>> read)
         {
             for (var attempt = 1; ; attempt++)
             {
                 try
                 {
-                    var raw = await channel.Measurement.Read(channel.Driver);
-                    return raw is { } v ? v * channel.Binding.Scale + channel.Binding.Offset : null;
+                    return await read();
                 }
                 catch (Exception) when (attempt < 3 && !Cancellation.IsCancellationRequested)
                 {
