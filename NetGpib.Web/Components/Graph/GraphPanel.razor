@@ -1,5 +1,6 @@
-@using System.Globalization
+_sources = Log.Sources.Where(s => View.IsPresent(s.Address) || @using System.Globalization
 @inject MeasurementLog Log
+@inject GraphView View
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
@@ -19,9 +20,9 @@
             }
             @foreach (var source in _sources)
             {
-                <label class="graph-source @(source.Present ? "" : "is-absent")"
-                       title="@(source.Present ? source.Name : $"{source.Name} - not on this page; showing its recorded data")">
-                    <input type="checkbox" checked="@Log.Plotted.Contains(source.Address)"
+                <label class="graph-source @(View.IsPresent(source.Address) ? "" : "is-absent")"
+                       title="@(View.IsPresent(source.Address) ? source.Name : $"{source.Name} - not on this page; showing its recorded data")">
+                    <input type="checkbox" checked="@View.Plotted.Contains(source.Address)"
                            @onchange="e => TogglePlotted(source.Address, e.Value is true)" />
                     <span>@ShortName(source.Name)</span>
                     <span class="addr-chip">@source.Address</span>
@@ -32,7 +33,23 @@
             <span class="control-label" title="Older readings are discarded, not just scrolled out of view">Keep</span>
             <Segmented TValue="TimeSpan?" Options="RetentionOptions" Label="RetentionLabel"
                        Selected="r => r == Log.Retention" OnSelect="SetRetention" AriaLabel="Keep readings for" />
-            <button type="button" class="btn btn-sm" @onclick="Clear" title="Discard all recorded readings">Clear</button>
+            <label class="graph-check" title="Leave off the graph any reading far outside the recent ones (more than 10× their scatter and 0.01 % of the reading), e.g. one 15 V reading from a 10 V source. Hidden readings are still recorded and can be downloaded.">
+                <input type="checkbox" checked="@Log.HideGlitches" @onchange="e => Log.SetHideGlitches(e.Value is true)" />
+                <span>Hide glitches</span>
+            </label>
+            <span class="control-label" title="Every recorded reading (not just the visible part of the graph)">Download</span>
+            <a class="btn btn-sm" href="@DownloadLink("csv")" download title="@DownloadTitle">CSV</a>
+            <a class="btn btn-sm" href="@DownloadLink("xlsx")" download title="@DownloadTitle">Excel</a>
+            @if (_confirmClear)
+            {
+                <span class="hint">Discard all recorded readings?</span>
+                <button type="button" class="btn btn-sm btn-warn" @onclick="Clear">Discard</button>
+                <button type="button" class="btn btn-sm" @onclick="() => _confirmClear = false">Keep</button>
+            }
+            else
+            {
+                <button type="button" class="btn btn-sm" @onclick="() => _confirmClear = true" title="Discard all recorded readings">Clear</button>
+            }
         </div>
     </div>
 
@@ -41,7 +58,7 @@
         @if (_plotted.Count == 0)
         {
             <div class="graph-empty">
-                @(Log.Plotted.Count == 0
+                @(View.Plotted.Count == 0
                     ? "Tick an instrument above to plot its readings."
                     : "No readings yet - press Run on a ticked instrument.")
             </div>
@@ -52,6 +69,16 @@
         <p class="hint">
             Not plotted (only two vertical axes): @string.Join(", ", _unplotted.Select(s => $"{SeriesLabel(s)} ({s.Unit})")).
             Untick an instrument to free an axis.
+        </p>
+    }
+    @if (Log.HideGlitches && _glitches.Count > 0)
+    {
+        <p class="hint graph-glitches">
+            Hidden as @(_glitchTotal == 1 ? "a glitch" : $"glitches ({_glitchTotal})"):
+            @foreach (var (series, g) in _glitches)
+            {
+                <span class="glitch" title="What the instrument sent: @(g.Raw ?? "?")">@SeriesLabel(series) @GlitchTime(g.Time): @ReadingValueText(g.Value) @series.Unit</span>
+            }
         </p>
     }
     <p class="hint graph-help">Drag across the graph to zoom; double-click to zoom back out.</p>
@@ -78,6 +105,7 @@
     protected override void OnInitialized()
     {
         Log.StructureChanged += OnStructureChanged;
+        View.Changed += OnStructureChanged;
         Refresh();
     }
 
@@ -123,10 +151,10 @@
     // Works out which series are plotted and on which axis.
     private void Refresh()
     {
-        _sources = Log.Sources.Where(s => s.Present || Log.SeriesFor(s.Address).Count > 0).ToList();
+        _sources = Log.Sources.Where(s => View.IsPresent(s.Address) || Log.SeriesFor(s.Address).Count > 0).ToList();
 
         var candidates = _sources
-            .Where(s => Log.Plotted.Contains(s.Address))
+            .Where(s => View.Plotted.Contains(s.Address))
             .SelectMany(s => Log.SeriesFor(s.Address).OrderBy(x => x.Order))
             .ToList();
 
@@ -158,12 +186,14 @@
                 color = s.Color,
             }).ToList();
             await _graph.InvokeVoidAsync("setSeries", defs, axes, Batch(), retention);
+            RefreshGlitches();
             return;
         }
 
         var batch = Batch();
         if (batch.Count > 0)
             await _graph.InvokeVoidAsync("append", batch, retention);
+        RefreshGlitches();
     }
 
     // New points per plotted series since the last push.
@@ -184,15 +214,48 @@
     private void TogglePlotted(int address, bool plotted)
     {
         if (plotted)
-            Log.Plotted.Add(address);
+            View.Plotted.Add(address);
         else
-            Log.Plotted.Remove(address);
+            View.Plotted.Remove(address);
         Refresh();
     }
 
     private void SetRetention(TimeSpan? retention) => Log.SetRetention(retention);
 
-    private void Clear() => Log.Clear();
+    private void Clear()
+    {
+        Log.Clear();
+        _confirmClear = false;
+    }
+
+    private bool _confirmClear;
+    private List<(GraphSeries Series, Glitch Glitch)> _glitches = [];
+    private int _glitchTotal;
+    private const int GlitchesShown = 5;
+
+    // The newest glitches of the plotted series, for the note under the graph; re-rendered only
+    // when they change.
+    private void RefreshGlitches()
+    {
+        var all = _plotted.SelectMany(s => Log.GlitchesOf(s).Select(g => (Series: s, Glitch: g))).ToList();
+        var newest = all.OrderByDescending(x => x.Glitch.Time).Take(GlitchesShown).OrderBy(x => x.Glitch.Time).ToList();
+        if (all.Count == _glitchTotal && newest.SequenceEqual(_glitches))
+            return;
+        _glitches = newest;
+        _glitchTotal = all.Count;
+        StateHasChanged();
+    }
+
+    private string DownloadLink(string format) => $"graph/download/{format}" + (Log.HideGlitches ? "" : "?glitches=include");
+
+    private string DownloadTitle => Log.HideGlitches
+        ? "Every recorded reading, without the glitches (untick Hide glitches to include them, marked)"
+        : "Every recorded reading, with a column marking glitches";
+
+    private static string GlitchTime(double unix) =>
+        DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Round(unix * 1000)).ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+
+    private static string ReadingValueText(double v) => v.ToString("G8", CultureInfo.InvariantCulture);
 
     // "Agilent 66332A DC Power Supply" -> "Agilent 66332A": brand and model are enough here.
     private static string ShortName(string name) => string.Join(' ', name.Split(' ').Take(2));
@@ -206,6 +269,7 @@
     public async ValueTask DisposeAsync()
     {
         Log.StructureChanged -= OnStructureChanged;
+        View.Changed -= OnStructureChanged;
         _timer?.Dispose();
         try
         {

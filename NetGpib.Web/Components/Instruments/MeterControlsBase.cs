@@ -40,7 +40,7 @@ public abstract class MeterControlsBase : InstrumentControlsBase
             var text = value is { } v ? FormatValue(reading, v) : "OVLD";
             Reading = text;
             Overload = value is null;
-            Plot(PlotChannel, Unit, value);
+            Plot(reading, PlotChannel, Unit, value, reading.Find("reading")?.Raw);
             RecordReading(Overload ? text : $"{text} {Unit}".TrimEnd(), Overload);
         });
     }

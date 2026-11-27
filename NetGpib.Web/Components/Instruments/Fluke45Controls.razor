@@ -227,9 +227,9 @@
             _secondary = s is { } sv ? Format(sv, _state?.Secondary) : null;
             if (_state is { } st)
             {
-                Plot(FunctionLabel(st.Function), BaseUnit(st.Function), PlotValue(p));
+                Plot(reading, FunctionLabel(st.Function), BaseUnit(st.Function), PlotValue(p), primary.Raw);
                 if (s is { } s2 && st.Secondary is { } secFn)
-                    Plot($"2nd {FunctionLabel(secFn)}", BaseUnit(secFn), PlotValue(s2));
+                    Plot(reading, $"2nd {FunctionLabel(secFn)}", BaseUnit(secFn), PlotValue(s2), secondary!.Raw);
             }
             var compact = $"{_primary.Text} {_primary.Unit}".TrimEnd();
             if (_secondary is { } sec)

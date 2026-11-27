@@ -18,8 +18,13 @@ builder.Services.AddSingleton(_ => new InstrumentAssignmentStore(
     Path.Combine(builder.Environment.ContentRootPath, "instrument-assignments.json")));
 builder.Services.AddSingleton<GpibBusScanner>();
 builder.Services.AddSingleton<InstrumentConfirmationTracker>();
-// Per browser session (circuit): the readings the graph shows.
-builder.Services.AddScoped<NetGpib.Web.Components.Graph.MeasurementLog>();
+// Every reading recorded, shared by all browser sessions and kept on disk across restarts;
+// each session has its own view of it (what the graph shows).
+builder.Services.AddSingleton(_ => new NetGpib.Web.Components.Graph.MeasurementStore(
+    Path.Combine(builder.Environment.ContentRootPath, "measurements.db")));
+builder.Services.AddSingleton(sp => new NetGpib.Web.Components.Graph.MeasurementLog(
+    sp.GetRequiredService<NetGpib.Web.Components.Graph.MeasurementStore>()));
+builder.Services.AddScoped<NetGpib.Web.Components.Graph.GraphView>();
 builder.Services.AddSingleton(_ => new BenchLayoutStore(
     Path.Combine(builder.Environment.ContentRootPath, "bench-layout.json")));
 builder.Services.AddSingleton(_ => new ProgrammeStore(
@@ -69,6 +74,25 @@ app.MapGet("/runs/{id:guid}/download/xlsx", async (Guid id, ProgrammeRunner runn
     return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", run.DownloadName + ".xlsx");
 });
 
+// The recorded readings (everything kept, not just what the graph shows). glitches=include
+// adds readings marked as glitches, with a column saying which; otherwise they're left out.
+app.MapGet("/graph/download/csv", (string? glitches, NetGpib.Web.Components.Graph.MeasurementLog log, NetGpib.Web.Components.Graph.MeasurementStore store) =>
+    Results.Stream(stream => NetGpib.Web.Components.Graph.MeasurementExport.WriteCsvAsync(log, store, glitches == "include", stream),
+        "text/csv; charset=utf-8", NetGpib.Web.Components.Graph.MeasurementExport.FileName("csv")));
+app.MapGet("/graph/download/xlsx", async (string? glitches, NetGpib.Web.Components.Graph.MeasurementLog log, NetGpib.Web.Components.Graph.MeasurementStore store) =>
+{
+    // Built in a temporary file: the workbook format needs a seekable stream.
+    var path = Path.Combine(Path.GetTempPath(), $"netgpib-{Guid.NewGuid():N}.xlsx");
+    await Task.Run(() =>
+    {
+        using var file = File.Create(path);
+        NetGpib.Web.Components.Graph.MeasurementExport.WriteXlsx(log, store, glitches == "include", file);
+    });
+    var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.DeleteOnClose);
+    return Results.File(stream, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        NetGpib.Web.Components.Graph.MeasurementExport.FileName("xlsx"));
+});
+
 // Don't leave a battery on charge because the service was restarted: stop any running
 // programme (which turns outputs off) before the GPIB transport is torn down. Then put any
 // instrument that's streaming readings back in its normal trigger mode.
@@ -76,6 +100,8 @@ app.Lifetime.ApplicationStopping.Register(() =>
 {
     app.Services.GetRequiredService<ProgrammeRunner>().StopAndWait(TimeSpan.FromSeconds(20));
     app.Services.GetRequiredService<InstrumentStreams>().StopAll(TimeSpan.FromSeconds(5));
+    // The last second of readings.
+    app.Services.GetRequiredService<NetGpib.Web.Components.Graph.MeasurementLog>().Flush();
 });
 
 app.Run();

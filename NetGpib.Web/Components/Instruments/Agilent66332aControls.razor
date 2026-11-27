@@ -247,8 +247,8 @@
             _currentSaturated = IsLowRange && Math.Abs(amps) >= LowRangeSaturationAmps;
             // Graphed in amps whatever the range; a reading pinned at the low range's
             // limit isn't a real value, so it's a gap.
-            Plot("Voltage", "V", volts);
-            Plot("Current", "A", _currentSaturated ? null : amps);
+            Plot(reading, "Voltage", "V", volts, reading.Find("voltage")?.Raw);
+            Plot(reading, "Current", "A", _currentSaturated ? null : amps, reading.Find("current")?.Raw);
             RecordReading($"{_measuredVoltage} V · {_measuredCurrent} {CurrentUnit}");
         });
     }

@@ -1,18 +1,18 @@
 @page "/instrument/{Address:int}"
 @rendermode InteractiveServer
-@inject MeasurementLog Log
+@inject GraphView View
 
 <PageTitle>GPIB @Address · NetGpib</PageTitle>
 
 <div class="page-head">
     <a class="back-link" href="">← Bench</a>
     <div class="toolbar">
-        <button type="button" class="btn @(Log.GraphVisible ? "is-active" : "")" aria-pressed="@(Log.GraphVisible ? "true" : "false")"
-                @onclick="() => Log.GraphVisible = !Log.GraphVisible">Graph</button>
+        <button type="button" class="btn @(View.GraphVisible ? "is-active" : "")" aria-pressed="@(View.GraphVisible ? "true" : "false")"
+                @onclick="() => View.GraphVisible = !View.GraphVisible">Graph</button>
     </div>
 </div>
 
-@if (Log.GraphVisible)
+@if (View.GraphVisible)
 {
     <GraphPanel />
 }

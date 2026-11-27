@@ -4,6 +4,7 @@
 @inject GpibTransport Transport
 @inject InstrumentConfirmationTracker ConfirmationTracker
 @inject MeasurementLog Log
+@inject GraphView View
 @inject ProgrammeRunner Runner
 @implements IDisposable
 
@@ -167,9 +168,12 @@
 
         // List it in the graph's checklist (once it's a known instrument with a control surface).
         if (_driver is not null)
-            Log.RegisterSource(Address, _discovered.DisplayName ?? $"GPIB {Address}");
+        {
+            Log.NameSource(Address, _discovered.DisplayName ?? $"GPIB {Address}");
+            View.SetPresent(Address, true);
+        }
         else
-            Log.UnregisterSource(Address);
+            View.SetPresent(Address, false);
     }
 
     private RenderFragment StatusBadge => __builder =>
@@ -267,7 +271,7 @@
     public void Dispose()
     {
         Runner.RunsChanged -= OnRunsChanged;
-        Log.UnregisterSource(Address);
+        View.SetPresent(Address, false);
     }
 
     private void Confirm() => ConfirmationTracker.Confirm(Address);

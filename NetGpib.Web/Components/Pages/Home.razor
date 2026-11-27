@@ -3,7 +3,7 @@
 @using NetGpib.Web.Components.Instruments
 @inject GpibBusScanner Scanner
 @inject BenchLayoutStore LayoutStore
-@inject MeasurementLog Log
+@inject GraphView View
 @inject ProgrammeRunner Runner
 @implements IDisposable
 @rendermode InteractiveServer
@@ -24,8 +24,8 @@
             @(_scanning ? "Scanning…" : "Rescan bus")
         </button>
 
-        <button type="button" class="btn @(Log.GraphVisible ? "is-active" : "")" aria-pressed="@(Log.GraphVisible ? "true" : "false")"
-                @onclick="() => Log.GraphVisible = !Log.GraphVisible">Graph</button>
+        <button type="button" class="btn @(View.GraphVisible ? "is-active" : "")" aria-pressed="@(View.GraphVisible ? "true" : "false")"
+                @onclick="() => View.GraphVisible = !View.GraphVisible">Graph</button>
 
         <div class="toolbar-group" role="group" aria-label="Layouts">
             @if (_layoutNames.Count > 0)
@@ -62,7 +62,7 @@
     </a>
 }
 
-@if (Log.GraphVisible)
+@if (View.GraphVisible)
 {
     <GraphPanel />
 }
