@@ -488,12 +488,25 @@ public static class InstrumentCatalogs
         {
             Key = "filter",
             Label = "Filter",
-            Help = "Averaging filter for the function selected on the meter.",
-            Parameters = [Toggle("on", "Filter on")],
+            Help = "Averaging filter for the function selected on the meter. Moving: each reading averages the last N conversions. Repeating: each reading averages N new ones. Advanced: a conversion outside the noise window (% of range) restarts the average.",
+            Parameters =
+            [
+                Toggle("on", "Filter on"),
+                Choice("type", "Type", _ => ParameterChoice.FromEnum<KeithleyFilterType>(t => t.ToString()),
+                    nameof(KeithleyFilterType.Moving)),
+                Number("count", "Count", "", KeithleyFilter.MinCount, KeithleyFilter.MaxCount, "10"),
+                Toggle("advanced", "Advanced"),
+                Number("window", "Noise window", "%", 0, KeithleyFilter.MaxNoiseWindow, "5"),
+            ],
             Execute = async (d, a, _) =>
             {
                 var k = (KeithleyScpiDmm)d;
-                await k.SetFilterAsync(await KeithleyCurrentFunction(k), a.Toggle("on"));
+                var function = await KeithleyCurrentFunction(k);
+                await k.SetFilterTypeAsync(function, a.Enum<KeithleyFilterType>("type"));
+                await k.SetFilterCountAsync(function, (int)Math.Round(a.Number("count")));
+                await k.SetNoiseWindowAsync(function, a.Number("window"));
+                await k.SetAdvancedFilterAsync(function, a.Toggle("advanced"));
+                await k.SetFilterAsync(function, a.Toggle("on"));
             },
         },
         new InstrumentCommand

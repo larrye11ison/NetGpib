@@ -445,7 +445,7 @@ public sealed class ProgrammeRunner
             {
                 if (current.Stream is { } stream)
                 {
-                    var reading = await RetryAsync(() => stream.ReadAsync(StreamReadingTimeout, Cancellation));
+                    var reading = await RetryAsync(() => stream.ReadAsync(StreamReadingTimeout > stream.Patience ? StreamReadingTimeout : stream.Patience, Cancellation));
                     foreach (var channel in channels)
                     {
                         current = channel;

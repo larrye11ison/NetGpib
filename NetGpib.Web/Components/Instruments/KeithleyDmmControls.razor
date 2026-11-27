@@ -65,6 +65,42 @@
                            Selected="n => Math.Abs(n - state.Nplc) < n * 0.01" OnSelect="SetNplcAsync"
                            Disabled="Busy" AriaLabel="Integration time" />
             </div>
+            <div class="control-row">
+                <span class="control-label" title="Averaging filter. Moving: each reading averages the last N conversions (a reading per conversion). Repeating: each reading averages N new conversions (N times slower).">Filter</span>
+                <Segmented TValue="KeithleyFilterType?" Options="FilterOptions" Label="FilterLabel"
+                           Selected="t => state.Filter.Enabled ? t == state.Filter.Type : t is null" OnSelect="SetFilterAsync"
+                           Disabled="Busy" AriaLabel="Filter" />
+            </div>
+            @if (state.Filter.Enabled)
+            {
+                <div class="control-row">
+                    <span class="control-label">Filter count</span>
+                    <div class="filter-count">
+                        <Segmented TValue="int" Options="CountPresets" Label="n => n.ToString()"
+                                   Selected="n => n == state.Filter.Count" OnSelect="SetFilterCountAsync"
+                                   Disabled="Busy" AriaLabel="Filter count" />
+                        <input type="text" inputmode="numeric" class="num-input" aria-label="Filter count (1 to 100)"
+                               title="Any count from 1 to 100: type it and press Enter"
+                               value="@state.Filter.Count" @onchange="OnFilterCountTypedAsync" disabled="@Busy" />
+                    </div>
+                </div>
+                <div class="control-row">
+                    <span class="control-label" title="A conversion further than the noise window (% of range) from the average restarts the filter, so a real change in the input comes through at once">Advanced filter</span>
+                    <div class="filter-advanced">
+                        <label class="field-check">
+                            <input type="checkbox" checked="@state.Filter.Advanced" @onchange="OnAdvancedChangedAsync" disabled="@Busy" />
+                            <span>On</span>
+                        </label>
+                        <span class="input-unit input-unit-sm">
+                            <input type="text" inputmode="decimal" aria-label="Noise window (% of range)"
+                                   title="Noise window, % of range (0 to 100): type it and press Enter"
+                                   value="@NumberText(state.Filter.NoiseWindow)" @onchange="OnNoiseWindowTypedAsync"
+                                   disabled="@(Busy || !state.Filter.Advanced)" />
+                            <span>% of range</span>
+                        </span>
+                    </div>
+                </div>
+            }
         }
         @if (CommandError is not null)
         {
@@ -79,10 +115,6 @@
         @if (_state is { } s)
         {
             <div class="field-grid">
-                <label class="field field-check">
-                    <input type="checkbox" checked="@s.Filter" @onchange="OnFilterChangedAsync" disabled="@Busy" />
-                    <span>Filter (averaging)</span>
-                </label>
                 <label class="field field-check">
                     <input type="checkbox" checked="@s.Autozero" @onchange="OnAutozeroChangedAsync" disabled="@Busy" />
                     <span>Autozero</span>
@@ -153,7 +185,7 @@
             if (_state is not { } s)
                 return _otherFunction is null ? "?" : _otherFunction;
             var range = s.AutoRange ? "AUTO" : KeithleyDmmRanges.Match(s.Function, s.Range)?.Label ?? s.Range.ToString("G4");
-            return $"{FunctionLabel(s.Function)} · {range} · {NplcLabel(s.Nplc)} NPLC" + (s.Filter ? " · FILT" : "");
+            return $"{FunctionLabel(s.Function)} · {range} · {NplcLabel(s.Nplc)} NPLC" + FilterAnnunciator(s.Filter);
         }
     }
 
@@ -189,11 +221,63 @@
     private Task SetNplcAsync(double nplc) =>
         RunCommandAsync(() => Driver.SetNplcAsync(_state!.Function, nplc), () => _state = _state! with { Nplc = nplc });
 
-    private Task OnFilterChangedAsync(ChangeEventArgs e)
+    private static readonly KeithleyFilterType?[] FilterOptions = [null, KeithleyFilterType.Moving, KeithleyFilterType.Repeating];
+    private static readonly int[] CountPresets = [2, 5, 10, 20, 50, 100];
+
+    private static string FilterLabel(KeithleyFilterType? t) => t switch
+    {
+        null => "Off",
+        KeithleyFilterType.Moving => "Moving",
+        _ => "Repeating",
+    };
+
+    private static string NumberText(double v) => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string FilterAnnunciator(KeithleyFilter f) => !f.Enabled ? ""
+        : $" · {(f.Type == KeithleyFilterType.Repeating ? "REP" : "MOV")} {f.Count}" + (f.Advanced ? $" ±{NumberText(f.NoiseWindow)}%" : "");
+
+    private void SetFilter(Func<KeithleyFilter, KeithleyFilter> change) =>
+        _state = _state! with { Filter = change(_state!.Filter) };
+
+    // Off, or on with a type.
+    private Task SetFilterAsync(KeithleyFilterType? type) => type is { } t
+        ? RunCommandAsync(async () =>
+            {
+                await Driver.SetFilterTypeAsync(_state!.Function, t);
+                await Driver.SetFilterAsync(_state!.Function, true);
+            }, () => SetFilter(f => f with { Enabled = true, Type = t }))
+        : RunCommandAsync(() => Driver.SetFilterAsync(_state!.Function, false), () => SetFilter(f => f with { Enabled = false }));
+
+    private Task SetFilterCountAsync(int count) =>
+        RunCommandAsync(() => Driver.SetFilterCountAsync(_state!.Function, count), () => SetFilter(f => f with { Count = count }));
+
+    private Task OnFilterCountTypedAsync(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString()?.Trim(), out var count) || count is < KeithleyFilter.MinCount or > KeithleyFilter.MaxCount)
+        {
+            CommandError = $"Filter count must be a whole number from {KeithleyFilter.MinCount} to {KeithleyFilter.MaxCount}.";
+            return Task.CompletedTask;
+        }
+        return SetFilterCountAsync(count);
+    }
+
+    private Task OnAdvancedChangedAsync(ChangeEventArgs e)
     {
         var enabled = e.Value is true;
-        return RunCommandAsync(() => Driver.SetFilterAsync(_state!.Function, enabled), () => _state = _state! with { Filter = enabled });
+        return RunCommandAsync(() => Driver.SetAdvancedFilterAsync(_state!.Function, enabled), () => SetFilter(f => f with { Advanced = enabled }));
     }
+
+    private Task OnNoiseWindowTypedAsync(ChangeEventArgs e)
+    {
+        if (!double.TryParse(e.Value?.ToString()?.Trim().TrimEnd('%'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var percent)
+            || percent is < 0 or > KeithleyFilter.MaxNoiseWindow)
+        {
+            CommandError = $"Noise window must be 0 to {KeithleyFilter.MaxNoiseWindow} % of range.";
+            return Task.CompletedTask;
+        }
+        return RunCommandAsync(() => Driver.SetNoiseWindowAsync(_state!.Function, percent), () => SetFilter(f => f with { NoiseWindow = percent }));
+    }
+
 
     private Task OnAutozeroChangedAsync(ChangeEventArgs e)
     {

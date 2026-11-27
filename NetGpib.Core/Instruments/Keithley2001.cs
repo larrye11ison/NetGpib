@@ -55,13 +55,30 @@ public static class KeithleyDmmRanges
             .FirstOrDefault(r => Math.Abs(Math.Log10(r!.Value.FullScale / fullScale)) < 0.1);
 }
 
+// Moving: each reading is the average of the last Count conversions (a reading per conversion
+// once the window is full). Repeating: Count new conversions are averaged for each reading.
+public enum KeithleyFilterType
+{
+    Moving,
+    Repeating,
+}
+
+// The averaging filter of one function. Advanced: conversions further than NoiseWindow (% of
+// range) from the average restart it, so a step in the input comes through at once.
+public sealed record KeithleyFilter(bool Enabled, KeithleyFilterType Type, int Count, bool Advanced, double NoiseWindow)
+{
+    public const int MinCount = 1;
+    public const int MaxCount = 100;
+    public const double MaxNoiseWindow = 100;
+}
+
 public sealed record KeithleyDmmState(
     KeithleyDmmFunction Function,
     bool AutoRange,
     double Range,
     int Digits,
     double Nplc,
-    bool Filter,
+    KeithleyFilter Filter,
     bool Autozero);
 
 public abstract class KeithleyScpiDmm : ScpiInstrumentDriver, IMultimeter, IStreamingInstrument
@@ -118,7 +135,7 @@ public abstract class KeithleyScpiDmm : ScpiInstrumentDriver, IMultimeter, IStre
             await QueryDoubleAsync($":SENS:{m}:RANG?"),
             (int)Math.Round(await QueryDoubleAsync($":SENS:{m}:DIG?")),
             await QueryDoubleAsync($":SENS:{m}:NPLC?"),
-            await QueryBoolAsync($":SENS:{m}:AVER:STAT?"),
+            await GetFilterAsync(f),
             await QueryBoolAsync(":SYST:AZER:STAT?"));
     }
 
@@ -147,6 +164,38 @@ public abstract class KeithleyScpiDmm : ScpiInstrumentDriver, IMultimeter, IStre
     public Task SetFilterAsync(KeithleyDmmFunction function, bool enabled) =>
         SendCommandAsync($":SENS:{Mnemonic(function)}:AVER:STAT {(enabled ? "ON" : "OFF")}");
 
+    public async Task<KeithleyFilter> GetFilterAsync(KeithleyDmmFunction function)
+    {
+        var p = $":SENS:{Mnemonic(function)}:AVER";
+        return new KeithleyFilter(
+            await QueryBoolAsync($"{p}:STAT?"),
+            (await QueryAsync($"{p}:TCON?")).Trim().StartsWith("REP", StringComparison.OrdinalIgnoreCase)
+                ? KeithleyFilterType.Repeating : KeithleyFilterType.Moving,
+            (int)Math.Round(await QueryDoubleAsync($"{p}:COUN?")),
+            await QueryBoolAsync($"{p}:ADV:STAT?"),
+            await QueryDoubleAsync($"{p}:ADV:NTOL?"));
+    }
+
+    public Task SetFilterTypeAsync(KeithleyDmmFunction function, KeithleyFilterType type) =>
+        SendCommandAsync($":SENS:{Mnemonic(function)}:AVER:TCON {(type == KeithleyFilterType.Repeating ? "REP" : "MOV")}");
+
+    public Task SetFilterCountAsync(KeithleyDmmFunction function, int count)
+    {
+        if (count is < KeithleyFilter.MinCount or > KeithleyFilter.MaxCount)
+            throw new ArgumentOutOfRangeException(nameof(count), $"Filter count must be {KeithleyFilter.MinCount} to {KeithleyFilter.MaxCount}.");
+        return SendCommandAsync($":SENS:{Mnemonic(function)}:AVER:COUN {count}");
+    }
+
+    public Task SetAdvancedFilterAsync(KeithleyDmmFunction function, bool enabled) =>
+        SendCommandAsync($":SENS:{Mnemonic(function)}:AVER:ADV:STAT {(enabled ? "ON" : "OFF")}");
+
+    public Task SetNoiseWindowAsync(KeithleyDmmFunction function, double percent)
+    {
+        if (percent is < 0 or > KeithleyFilter.MaxNoiseWindow)
+            throw new ArgumentOutOfRangeException(nameof(percent), $"Noise window must be 0 to {KeithleyFilter.MaxNoiseWindow} %.");
+        return SendCommandAsync($":SENS:{Mnemonic(function)}:AVER:ADV:NTOL {FormatNumber(percent)}");
+    }
+
     public Task SetAutozeroAsync(bool enabled) =>
         SendCommandAsync($":SYST:AZER:STAT {(enabled ? "ON" : "OFF")}");
 
@@ -161,11 +210,11 @@ public abstract class KeithleyScpiDmm : ScpiInstrumentDriver, IMultimeter, IStre
     });
 
     // Free-running (the front panel's normal state): the latest reading. Otherwise one taken
-    // now. Long timeout: at 10 NPLC with the filter on a reading can take several seconds.
+    // now. Long timeout: the repeating filter at 100 conversions and 10 NPLC takes about a minute.
     public async Task<double> MeasureAsync()
     {
         var query = await QueryBoolAsync(":INIT:CONT?") ? ":FETC?" : ":READ?";
-        return ParseReading(await QueryAsync(query, GpibTimeout.T10s)) ?? throw new MultimeterOverloadException();
+        return ParseReading(await QueryAsync(query, GpibTimeout.T100s)) ?? throw new MultimeterOverloadException();
     }
 
     // The first number in the answer, whatever data elements (units, timestamp, reading
@@ -207,8 +256,10 @@ public sealed class Keithley2002 : KeithleyScpiDmm
 // Push readings: free-running off, then READ? (one fresh measurement), answered via SRQ on MAV
 // like the Fluke 45 - the bus is free while it integrates. Continuous mode re-sends READ? as
 // soon as each answer is read. Device clear only flushes I/O on these (IEEE 488.2).
+// Patience 150 s: the repeating filter at its 100-conversion maximum and 10 NPLC takes about a
+// minute a reading.
 public sealed class KeithleyDmmStreamProtocol(int address)
-    : DeferredQueryProtocol(address, ":READ?", Parse, TimeSpan.FromSeconds(30))
+    : DeferredQueryProtocol(address, ":READ?", Parse, TimeSpan.FromSeconds(150))
 {
     private bool _wasFreeRunning = true;
     private string? _triggerSource;

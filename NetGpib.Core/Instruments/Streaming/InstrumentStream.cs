@@ -17,6 +17,9 @@ public sealed class InstrumentStream : IServiceRequestHandler
 
     private readonly GpibTransport _transport;
     private readonly StreamProtocol _protocol;
+
+    // How long the instrument can take for a reading before it counts as lost.
+    public TimeSpan Patience => _protocol.Patience;
     private readonly SemaphoreSlim _applyLock = new(1, 1);
     private readonly object _gate = new();
     private readonly List<TaskCompletionSource<InstrumentReading>> _waiters = new();
