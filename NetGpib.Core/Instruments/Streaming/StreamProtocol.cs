@@ -57,6 +57,10 @@ public abstract class StreamProtocol
         Restore(session);
     }
 
+    // The instrument has gone (switched off or unplugged): stop without talking to it. It comes
+    // back in its power-on setup anyway.
+    public void Abandon() => Mode = StreamMode.Off;
+
     // Once, before the instrument is first switched to streaming: e.g. note its trigger mode
     // so Restore can put it back.
     protected virtual void OnFirstStart(GpibSession session)

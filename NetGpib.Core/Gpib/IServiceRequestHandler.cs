@@ -27,6 +27,11 @@ public interface IServiceRequestHandler
     // A bus error while doing any of the above.
     void OnFault(Exception error);
 
+    // The instrument isn't answering (switched off or unplugged): the dispatcher doesn't serial
+    // poll it after SRQ, which would only time out, but still calls OnTick so the handler can
+    // check now and then whether it's back.
+    bool IsSuspended { get; }
+
     // Called without the bus, after any of the above: hand readings to their subscribers here,
     // so slow subscribers never hold up the bus.
     void Flush();

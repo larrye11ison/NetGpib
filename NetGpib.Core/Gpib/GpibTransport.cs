@@ -26,6 +26,16 @@ public sealed class GpibTransport : IDisposable
         $"wakeups {Interlocked.Read(ref _wakeups)}, with SRQ {Interlocked.Read(ref _srqWakeups)}, unclaimed {Interlocked.Read(ref _unclaimedWakeups)}, back-offs {Interlocked.Read(ref _backoffs)}, claims by address "
         + string.Join(" ", _claimsByPad.OrderBy(c => c.Key).Select(c => $"{c.Key}:{c.Value}"));
 
+    // How long a caller waits for the bus before giving up with GpibBusUnavailableException.
+    // Normal exchanges take milliseconds to a few seconds; waiting this long means whatever has
+    // the bus is stuck (seen when the adapter dropped off USB and its driver crashed mid-write:
+    // the thread holding the lock was killed, and every page then waited for ever).
+    private static readonly TimeSpan BusWaitLimit = TimeSpan.FromSeconds(20);
+
+    // Who has the bus and since when, for that error message.
+    private volatile string _holder = "";
+    private long _heldSince;
+
     private readonly object _initLock = new();
     private readonly string _boardName;
     private int _boardDescriptor = -1;
@@ -44,7 +54,7 @@ public sealed class GpibTransport : IDisposable
     public async Task<bool> CheckListenerAsync(int pad)
     {
         EnsureInitialized();
-        await _lock.WaitAsync().ConfigureAwait(false);
+        await AcquireAsync($"a check for an instrument at GPIB {pad}").ConfigureAwait(false);
         try
         {
             ThrowIfDisposed();
@@ -129,7 +139,10 @@ public sealed class GpibTransport : IDisposable
 
             var claimed = false;
             var visited = new List<IServiceRequestHandler>(_handlers.Count);
-            _lock.Wait();
+            // Not a plain Wait(): if the bus is stuck, keep checking for shutdown.
+            if (!_lock.Wait(TimeSpan.FromSeconds(1)))
+                continue;
+            NoteHolder("the reader for pushed readings");
             try
             {
                 if (_disposed)
@@ -140,9 +153,12 @@ public sealed class GpibTransport : IDisposable
                     try
                     {
                         var ud = GetOrOpenDevice(pad);
-                        NativeGpib.ibtmo(ud, GpibTimeout.T3s);
+                        // Short: a switched-off instrument costs this on every poll until its
+                        // stream gives up on it (IsSuspended), and readings are only read once
+                        // they're ready.
+                        NativeGpib.ibtmo(ud, GpibTimeout.T1s);
                         var session = new GpibSession(ud, pad);
-                        if (srq)
+                        if (srq && !handler.IsSuspended)
                         {
                             var status = session.SerialPoll();
                             if ((status & StatusRqs) != 0)
@@ -239,7 +255,7 @@ public sealed class GpibTransport : IDisposable
     {
         EnsureInitialized();
         IServiceRequestHandler? handler = null;
-        await _lock.WaitAsync().ConfigureAwait(false);
+        await AcquireAsync($"an exchange with GPIB {pad}").ConfigureAwait(false);
         try
         {
             ThrowIfDisposed();
@@ -275,6 +291,24 @@ public sealed class GpibTransport : IDisposable
             if (handler is not null)
                 Flush(handler);
         }
+    }
+
+    private async Task AcquireAsync(string purpose)
+    {
+        if (!await _lock.WaitAsync(BusWaitLimit).ConfigureAwait(false))
+        {
+            var heldFor = TimeSpan.FromMilliseconds(Environment.TickCount64 - Interlocked.Read(ref _heldSince));
+            throw new GpibBusUnavailableException(
+                $"The GPIB bus has been in use by {_holder} for {heldFor.TotalSeconds:0} s, so {purpose} was given up. "
+                + "If this keeps happening, restart the app (or the Pi): the GPIB adapter or its driver may have stopped responding.");
+        }
+        NoteHolder(purpose);
+    }
+
+    private void NoteHolder(string purpose)
+    {
+        _holder = purpose;
+        Interlocked.Exchange(ref _heldSince, Environment.TickCount64);
     }
 
     private static void Notify(IServiceRequestHandler handler, Action<IServiceRequestHandler> call)

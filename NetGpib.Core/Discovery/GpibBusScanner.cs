@@ -26,7 +26,7 @@ public sealed class GpibBusScanner
             {
                 hasListener = await _transport.CheckListenerAsync(pad).ConfigureAwait(false);
             }
-            catch (GpibException)
+            catch (GpibException ex) when (!ex.IsAdapterFailure)
             {
                 continue;
             }

@@ -68,9 +68,19 @@ public sealed class GpibSession
 
     public void SetTimeout(int timeoutCode) => NativeGpib.ibtmo(_ud, timeoutCode);
 
+    // Whether anything is listening at this address - a quick bus check that doesn't involve
+    // the instrument's firmware, so it can't time out on a switched-off one.
+    public bool HasListener()
+    {
+        Check(NativeGpib.ibln(_ud, Address, 0, out short found), "ibln");
+        return found != 0;
+    }
+
     private void Check(int status, string call)
     {
-        if ((status & (int)IbSta.Err) != 0)
-            throw new GpibException($"{call} failed for pad {Address}", NativeGpib.ThreadIberr());
+        if ((status & (int)IbSta.Err) == 0)
+            return;
+        var iberr = NativeGpib.ThreadIberr();
+        throw new GpibException($"{call} failed for pad {Address}{GpibException.Explain(iberr)}", iberr);
     }
 }

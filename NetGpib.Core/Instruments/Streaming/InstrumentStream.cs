@@ -12,6 +12,9 @@ namespace NetGpib.Core.Instruments.Streaming;
 // Continuous wins: ReadAsync while it's running just waits for the next reading.
 public sealed class InstrumentStream : IServiceRequestHandler
 {
+    private const int FailuresBeforeSuspending = 3;
+    private static readonly TimeSpan ProbeInterval = TimeSpan.FromSeconds(5);
+
     private readonly GpibTransport _transport;
     private readonly StreamProtocol _protocol;
     private readonly SemaphoreSlim _applyLock = new(1, 1);
@@ -29,6 +32,12 @@ public sealed class InstrumentStream : IServiceRequestHandler
     // Only touched with the bus held.
     private bool _triggerPending;
     private DateTimeOffset _expectingSince = DateTimeOffset.Now;
+
+    // Consecutive bus errors, and whether it has been given up on as switched off (see
+    // OnFault/OnTick). Only touched with the bus held; _suspended also read by ReadAsync.
+    private int _failures;
+    private volatile bool _suspended;
+    private DateTimeOffset _nextProbe;
 
     private string? _error;
     private bool _stateChanged;
@@ -104,6 +113,8 @@ public sealed class InstrumentStream : IServiceRequestHandler
         try
         {
             await ApplyAsync().ConfigureAwait(false);
+            if (_suspended)
+                throw new InvalidOperationException(Error ?? $"GPIB {Address} isn't answering.");
             if (Mode == StreamMode.Triggered)
             {
                 await _transport.ExecuteForHandlerAsync(Address, s =>
@@ -170,7 +181,10 @@ public sealed class InstrumentStream : IServiceRequestHandler
                     {
                         if (desired == StreamMode.Off)
                         {
-                            _protocol.Stop(s);
+                            if (_suspended)
+                                _protocol.Abandon(); // nothing there to put back
+                            else
+                                _protocol.Stop(s);
                         }
                         else
                         {
@@ -178,6 +192,8 @@ public sealed class InstrumentStream : IServiceRequestHandler
                             _triggerPending = false;
                             _expectingSince = DateTimeOffset.Now;
                         }
+                        _suspended = false;
+                        _failures = 0;
                         return true;
                     }).ConfigureAwait(false);
                     SetError(null);
@@ -210,12 +226,21 @@ public sealed class InstrumentStream : IServiceRequestHandler
     {
         if (_protocol.Mode == StreamMode.Off)
             return;
+        _failures = 0; // it answered the serial poll
         if (_protocol.Service(session, status) is { } reading)
             Received(reading);
     }
 
+    bool IServiceRequestHandler.IsSuspended => _suspended;
+
     void IServiceRequestHandler.OnTick(GpibSession session)
     {
+        if (_suspended)
+        {
+            ProbeForReturn(session);
+            return;
+        }
+
         var mode = _protocol.Mode;
         var expecting = mode == StreamMode.Continuous || (mode == StreamMode.Triggered && _triggerPending);
         if (!expecting || DateTimeOffset.Now - _expectingSince < _protocol.Patience)
@@ -230,13 +255,13 @@ public sealed class InstrumentStream : IServiceRequestHandler
 
     void IServiceRequestHandler.BeforeExchange(GpibSession session)
     {
-        if (_protocol.Mode != StreamMode.Off)
+        if (_protocol.Mode != StreamMode.Off && !_suspended)
             _protocol.BeforeExchange(session);
     }
 
     void IServiceRequestHandler.AfterExchange(GpibSession session)
     {
-        if (_protocol.Mode == StreamMode.Off)
+        if (_protocol.Mode == StreamMode.Off || _suspended)
             return;
         var cleared = session.ClearIssued;
         _protocol.AfterExchange(session);
@@ -246,9 +271,44 @@ public sealed class InstrumentStream : IServiceRequestHandler
 
     void IServiceRequestHandler.OnFault(Exception error)
     {
+        // Bus errors in a row: it's been switched off or unplugged. Stop polling it and
+        // setting it up again - each attempt times out with the bus held, and a storm of them
+        // was running when the adapter dropped off USB (and its driver crashed) after two
+        // streaming meters were switched off. Just check now and then whether it's back.
+        if (error is GpibException && ++_failures >= FailuresBeforeSuspending)
+        {
+            _suspended = true;
+            _triggerPending = false;
+            _nextProbe = DateTimeOffset.Now + ProbeInterval;
+            var message = $"GPIB {Address} isn't answering (switched off or disconnected?). "
+                + $"Checking every {ProbeInterval.TotalSeconds:0} s; readings carry on when it's back.";
+            SetError(message);
+            FailWaiters(new InvalidOperationException(message, error));
+            return;
+        }
+
         SetError(error.Message);
         // Whatever was in flight is probably lost: let the watchdog set it up again soon.
         _expectingSince = DateTimeOffset.Now - _protocol.Patience + TimeSpan.FromSeconds(1);
+    }
+
+    // While suspended: a listener check (bus-level, so it can't time out on a dead instrument)
+    // every ProbeInterval; once something answers at the address, set it up again.
+    private void ProbeForReturn(GpibSession session)
+    {
+        if (DateTimeOffset.Now < _nextProbe)
+            return;
+        _nextProbe = DateTimeOffset.Now + ProbeInterval;
+        if (!session.HasListener())
+            return;
+
+        _suspended = false;
+        _failures = 0;
+        _expectingSince = DateTimeOffset.Now;
+        SetError($"GPIB {Address} is answering again - setting it up.");
+        // A failure here counts towards suspending it again. In triggered mode the next
+        // ReadAsync triggers it (waiters were failed when it was suspended).
+        _protocol.Rearm(session);
     }
 
     void IServiceRequestHandler.Flush()
@@ -280,6 +340,7 @@ public sealed class InstrumentStream : IServiceRequestHandler
 
     private void Received(InstrumentReading reading)
     {
+        _failures = 0;
         _triggerPending = false;
         _expectingSince = DateTimeOffset.Now;
         Latest = reading;

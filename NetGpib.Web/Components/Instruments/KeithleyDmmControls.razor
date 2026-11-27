@@ -1,0 +1,187 @@
+@inherits MeterControlsBase
+
+@*
+  Keithley 2001 / 2002. Like the Fluke 45, the meter reports its setup, so the card loads
+  function, range, digits, integration time, filter and autozero from it. Each function keeps
+  its own settings on the meter, so the card re-reads them after a function change.
+*@
+
+<div class="instrument-layout">
+    <div class="display-col">
+        <Readout Value="@Reading" Unit="@Unit" Mode="@Annunciator" Live="@IsLive" Tick="@Stats.Frame" Rate="@Stats.Rate" Fault="@Overload" />
+        <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive" disabled="@(_state is null)">
+            @(IsLive ? "Stop" : "Run")
+        </button>
+        @if (ReadError is not null)
+        {
+            <p class="inline-error">@ReadError</p>
+        }
+    </div>
+
+    <div class="controls-col">
+        @if (_state is null)
+        {
+            @if (_otherFunction is not null)
+            {
+                <p class="hint">The meter is on @_otherFunction, which this card doesn't cover. Pick a function:</p>
+                <div class="control-row">
+                    <span class="control-label">Function</span>
+                    <Segmented TValue="KeithleyDmmFunction" Options="Functions" Label="FunctionLabel"
+                               Selected="_ => false" OnSelect="SetFunctionAsync" Disabled="Busy" AriaLabel="Function" />
+                </div>
+            }
+            else
+            {
+                <div class="control-row">
+                    <button type="button" class="btn" disabled="@Busy" @onclick="RefreshStateAsync">State unknown - retry</button>
+                </div>
+            }
+        }
+        else
+        {
+            var state = _state;
+            <div class="control-row">
+                <span class="control-label">Function</span>
+                <Segmented TValue="KeithleyDmmFunction" Options="Functions" Label="FunctionLabel"
+                           Selected="f => f == state.Function" OnSelect="SetFunctionAsync"
+                           Disabled="Busy" AriaLabel="Function" />
+            </div>
+            <div class="control-row">
+                <span class="control-label">Range</span>
+                <Segmented TValue="KeithleyDmmRange?" Options="RangeOptions(state.Function)" Label="RangeLabel"
+                           Selected="r => r is null ? state.AutoRange : !state.AutoRange && SameRange(r.Value, state.Range)"
+                           OnSelect="SetRangeAsync" Disabled="Busy" AriaLabel="Range" />
+            </div>
+            <div class="control-row">
+                <span class="control-label">Digits</span>
+                <Segmented TValue="int" Options="DigitOptions" Label="InstrumentCatalogs.KeithleyDigitsLabel"
+                           Selected="n => n == state.Digits" OnSelect="SetDigitsAsync"
+                           Disabled="Busy" AriaLabel="Resolution" />
+            </div>
+            <div class="control-row">
+                <span class="control-label" title="Integration time in power-line cycles: longer is quieter but slower">NPLC</span>
+                <Segmented TValue="double" Options="KeithleyScpiDmm.NplcChoices" Label="NplcLabel"
+                           Selected="n => Math.Abs(n - state.Nplc) < n * 0.01" OnSelect="SetNplcAsync"
+                           Disabled="Busy" AriaLabel="Integration time" />
+            </div>
+        }
+        @if (CommandError is not null)
+        {
+            <p class="inline-error">@CommandError</p>
+        }
+    </div>
+</div>
+
+<details class="advanced">
+    <summary>More settings</summary>
+    <div class="advanced-body">
+        @if (_state is { } s)
+        {
+            <div class="field-grid">
+                <label class="field field-check">
+                    <input type="checkbox" checked="@s.Filter" @onchange="OnFilterChangedAsync" disabled="@Busy" />
+                    <span>Filter (averaging)</span>
+                </label>
+                <label class="field field-check">
+                    <input type="checkbox" checked="@s.Autozero" @onchange="OnAutozeroChangedAsync" disabled="@Busy" />
+                    <span>Autozero</span>
+                </label>
+                <div class="field">
+                    <span class="field-label">Meter setup</span>
+                    <button type="button" class="btn btn-sm" disabled="@Busy" @onclick="RefreshStateAsync">Re-read from meter</button>
+                </div>
+            </div>
+        }
+        @BusTools
+    </div>
+</details>
+
+@code {
+    [Parameter, EditorRequired] public KeithleyScpiDmm Driver { get; set; } = default!;
+
+    private static readonly KeithleyDmmFunction[] Functions = Enum.GetValues<KeithleyDmmFunction>();
+
+    private KeithleyDmmState? _state;
+    private string? _otherFunction;
+
+    private IReadOnlyList<int> DigitOptions =>
+        Enumerable.Range(KeithleyScpiDmm.MinDigits, Driver.MaxDigits - KeithleyScpiDmm.MinDigits + 1).ToList();
+
+    protected override IMultimeter Meter => Driver;
+
+    // ":DIG" n is (n-1)½ digits, i.e. n digit positions.
+    protected override int SignificantDigits => _state?.Digits ?? Driver.MaxDigits;
+
+    protected override string Unit => _state?.Function switch
+    {
+        KeithleyDmmFunction.DcVoltage or KeithleyDmmFunction.AcVoltage => "V",
+        KeithleyDmmFunction.DcCurrent or KeithleyDmmFunction.AcCurrent => "A",
+        KeithleyDmmFunction.Resistance2Wire or KeithleyDmmFunction.Resistance4Wire => "Ω",
+        _ => "",
+    };
+
+    protected override string PlotChannel => _state is { } s ? FunctionLabel(s.Function) : "Reading";
+
+    protected override Task OnInitializedAsync() => RefreshStateAsync();
+
+    private Task RefreshStateAsync() => RunCommandAsync(async () =>
+    {
+        _state = await Driver.GetStateAsync();
+        _otherFunction = _state is null ? (await Driver.GetFunctionNameAsync()).Trim().Trim('"') : null;
+    });
+
+    private string Annunciator
+    {
+        get
+        {
+            if (_state is not { } s)
+                return _otherFunction is null ? "?" : _otherFunction;
+            var range = s.AutoRange ? "AUTO" : KeithleyDmmRanges.Match(s.Function, s.Range)?.Label ?? s.Range.ToString("G4");
+            return $"{FunctionLabel(s.Function)} · {range} · {NplcLabel(s.Nplc)} NPLC" + (s.Filter ? " · FILT" : "");
+        }
+    }
+
+    private static string FunctionLabel(KeithleyDmmFunction f) => InstrumentCatalogs.KeithleyDmmFunctionLabel(f);
+
+    private static IEnumerable<KeithleyDmmRange?> RangeOptions(KeithleyDmmFunction f) =>
+        [null, .. KeithleyDmmRanges.For(f).Select(r => (KeithleyDmmRange?)r)];
+
+    private static string RangeLabel(KeithleyDmmRange? r) => r?.Label ?? "Auto";
+
+    private static bool SameRange(KeithleyDmmRange r, double fullScale) =>
+        Math.Abs(Math.Log10(r.FullScale / fullScale)) < 0.1;
+
+    private static string NplcLabel(double n) => n.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
+    // Each function has its own range/digits/NPLC/filter on the meter: read them back.
+    private Task SetFunctionAsync(KeithleyDmmFunction function) => RunCommandAsync(async () =>
+    {
+        await Driver.SetFunctionAsync(function);
+        _state = await Driver.GetStateAsync();
+        _otherFunction = null;
+        Reading = null;
+    });
+
+    private Task SetRangeAsync(KeithleyDmmRange? range) => range is { } r
+        ? RunCommandAsync(() => Driver.SetRangeAsync(_state!.Function, r.FullScale),
+            () => _state = _state! with { AutoRange = false, Range = r.FullScale })
+        : RunCommandAsync(() => Driver.SetAutoRangeAsync(_state!.Function), () => _state = _state! with { AutoRange = true });
+
+    private Task SetDigitsAsync(int digits) =>
+        RunCommandAsync(() => Driver.SetDigitsAsync(_state!.Function, digits), () => _state = _state! with { Digits = digits });
+
+    private Task SetNplcAsync(double nplc) =>
+        RunCommandAsync(() => Driver.SetNplcAsync(_state!.Function, nplc), () => _state = _state! with { Nplc = nplc });
+
+    private Task OnFilterChangedAsync(ChangeEventArgs e)
+    {
+        var enabled = e.Value is true;
+        return RunCommandAsync(() => Driver.SetFilterAsync(_state!.Function, enabled), () => _state = _state! with { Filter = enabled });
+    }
+
+    private Task OnAutozeroChangedAsync(ChangeEventArgs e)
+    {
+        var enabled = e.Value is true;
+        return RunCommandAsync(() => Driver.SetAutozeroAsync(enabled), () => _state = _state! with { Autozero = enabled });
+    }
+}

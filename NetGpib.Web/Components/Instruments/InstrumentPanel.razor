@@ -64,7 +64,11 @@
         @* Body stays rendered while collapsed (just hidden) so a running live reading keeps
            going and keeps feeding the compact readout in the header. *@
         <div class="card-body" hidden="@Collapsed">
-            @if (IsUnassigned)
+            @if (_loadError is not null)
+            {
+                <p class="inline-error">Couldn't identify this instrument: @_loadError</p>
+            }
+            else if (IsUnassigned)
             {
                 <div class="assign">
                     <p class="muted">
@@ -101,6 +105,9 @@
                     case Fluke45 fluke:
                         <Fluke45Controls Driver="fluke" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;
+                    case KeithleyScpiDmm kdmm:
+                        <KeithleyDmmControls Driver="kdmm" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        break;
                     case Agilent66332A psu:
                         <Agilent66332aControls Driver="psu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;
@@ -121,6 +128,7 @@
 
     private readonly LiveReading _live = new();
     private bool _loading = true;
+    private string? _loadError;
     private DiscoveredInstrument? _discovered;
     private IInstrumentDriver? _driver;
     private string _selectedAssignment = string.Empty;
@@ -135,7 +143,15 @@
     protected override async Task OnInitializedAsync()
     {
         Runner.RunsChanged += OnRunsChanged;
-        await RefreshAsync();
+        try
+        {
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            // e.g. the bus is stuck (GpibBusUnavailableException): say so instead of failing the page.
+            _loadError = ex.Message;
+        }
         _loading = false;
     }
 

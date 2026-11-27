@@ -324,6 +324,116 @@ public static class InstrumentCatalogs
         _ => f.ToString(),
     };
 
+    // ---------------------------------------------------------------- Keithley 2001 / 2002
+
+    public static InstrumentCatalog ForKeithley2001 { get; } = KeithleyDmm(maxDigits: 8);
+
+    public static InstrumentCatalog ForKeithley2002 { get; } = KeithleyDmm(maxDigits: 9);
+
+    private static InstrumentCatalog KeithleyDmm(int maxDigits) => new(
+    [
+        new InstrumentCommand
+        {
+            Key = "configure",
+            Label = "Function and range",
+            Parameters =
+            [
+                Choice("function", "Function", _ => ParameterChoice.FromEnum<KeithleyDmmFunction>(KeithleyDmmFunctionLabel),
+                    nameof(KeithleyDmmFunction.DcVoltage)),
+                Choice("range", "Range", a =>
+                [
+                    new("auto", "Auto"),
+                    .. KeithleyDmmRanges.For(a.Enum<KeithleyDmmFunction>("function"))
+                        .Select(r => new ParameterChoice(r.FullScale.ToString("R", CultureInfo.InvariantCulture), r.Label)),
+                ], "auto"),
+            ],
+            Execute = async (d, a, _) =>
+            {
+                var k = (KeithleyScpiDmm)d;
+                var function = a.Enum<KeithleyDmmFunction>("function");
+                await k.SetFunctionAsync(function);
+                if (a["range"] == "auto")
+                    await k.SetAutoRangeAsync(function);
+                else
+                    await k.SetRangeAsync(function, a.Number("range"));
+            },
+        },
+        new InstrumentCommand
+        {
+            Key = "digits",
+            Label = "Resolution",
+            Help = "For the function selected on the meter.",
+            Parameters =
+            [
+                Choice("digits", "Digits", _ => Enumerable.Range(KeithleyScpiDmm.MinDigits, maxDigits - KeithleyScpiDmm.MinDigits + 1)
+                    .Select(n => new ParameterChoice(n.ToString(CultureInfo.InvariantCulture), KeithleyDigitsLabel(n)))
+                    .ToList(), (maxDigits - 1).ToString(CultureInfo.InvariantCulture)),
+            ],
+            Execute = async (d, a, _) =>
+            {
+                var k = (KeithleyScpiDmm)d;
+                await k.SetDigitsAsync(await KeithleyCurrentFunction(k), a.Integer("digits"));
+            },
+        },
+        new InstrumentCommand
+        {
+            Key = "nplc",
+            Label = "Integration time",
+            Help = "Power-line cycles per reading, for the function selected on the meter: longer is quieter but slower.",
+            Parameters =
+            [
+                Choice("nplc", "NPLC", _ => KeithleyScpiDmm.NplcChoices
+                    .Select(n => new ParameterChoice(n.ToString("R", CultureInfo.InvariantCulture), n.ToString("0.##", CultureInfo.InvariantCulture)))
+                    .ToList(), "1"),
+            ],
+            Execute = async (d, a, _) =>
+            {
+                var k = (KeithleyScpiDmm)d;
+                await k.SetNplcAsync(await KeithleyCurrentFunction(k), a.Number("nplc"));
+            },
+        },
+        new InstrumentCommand
+        {
+            Key = "filter",
+            Label = "Filter",
+            Help = "Averaging filter for the function selected on the meter.",
+            Parameters = [Toggle("on", "Filter on")],
+            Execute = async (d, a, _) =>
+            {
+                var k = (KeithleyScpiDmm)d;
+                await k.SetFilterAsync(await KeithleyCurrentFunction(k), a.Toggle("on"));
+            },
+        },
+        new InstrumentCommand
+        {
+            Key = "autozero",
+            Label = "Autozero",
+            Parameters = [Toggle("on", "Autozero on", "true")],
+            Execute = (d, a, _) => ((KeithleyScpiDmm)d).SetAutozeroAsync(a.Toggle("on")),
+        },
+    ],
+    [
+        new InstrumentMeasurement { Key = "reading", Label = "Reading", Read = ReadMeter },
+    ]);
+
+    private static async Task<KeithleyDmmFunction> KeithleyCurrentFunction(KeithleyScpiDmm k) =>
+        (await k.GetStateAsync())?.Function
+        ?? throw new InvalidOperationException("The meter is on a function this app doesn't cover; pick one with \"Function and range\" first.");
+
+    public static string KeithleyDmmFunctionLabel(KeithleyDmmFunction f) => f switch
+    {
+        KeithleyDmmFunction.DcVoltage => "DC V",
+        KeithleyDmmFunction.AcVoltage => "AC V",
+        KeithleyDmmFunction.DcCurrent => "DC A",
+        KeithleyDmmFunction.AcCurrent => "AC A",
+        KeithleyDmmFunction.Resistance2Wire => "Ω 2-wire",
+        KeithleyDmmFunction.Resistance4Wire => "Ω 4-wire",
+        _ => f.ToString(),
+    };
+
+    // ":DIG" n = (n-1)½ digits.
+    public static string KeithleyDigitsLabel(int n) => $"{n - 1}½";
+
     // ---------------------------------------------------------------- shared
 
     private static async Task<double?> ReadMeter(IInstrumentDriver d)

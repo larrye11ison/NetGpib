@@ -16,7 +16,7 @@ namespace NetGpib.Core.Instruments.Streaming;
 // both and flags a query error), so another component's exchange first cancels it with a
 // device clear (only flushes I/O on these instruments) and the reading is started again
 // afterwards.
-public sealed class DeferredQueryProtocol : StreamProtocol
+public class DeferredQueryProtocol : StreamProtocol
 {
     private const byte StatusMav = 1 << 4;
 
@@ -47,6 +47,7 @@ public sealed class DeferredQueryProtocol : StreamProtocol
     {
         Cancel(session);
         session.Write("*SRE 16");
+        Prepare(session);
         if (mode == StreamMode.Continuous)
             Begin(session);
     }
@@ -55,6 +56,17 @@ public sealed class DeferredQueryProtocol : StreamProtocol
     {
         Cancel(session);
         session.Write("*SRE 0");
+        Unprepare(session);
+    }
+
+    // Instrument-specific setup before the first query (e.g. stop free-running so each query
+    // takes a fresh reading), and its undoing.
+    protected virtual void Prepare(GpibSession session)
+    {
+    }
+
+    protected virtual void Unprepare(GpibSession session)
+    {
     }
 
     public override void Trigger(GpibSession session)

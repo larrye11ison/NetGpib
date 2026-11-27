@@ -46,6 +46,26 @@ public static class InstrumentRegistry
             DriverType = typeof(Fluke45),
             Catalog = InstrumentCatalogs.ForFluke45,
         },
+        new InstrumentDefinition
+        {
+            Key = "keithley-2001",
+            DisplayName = "Keithley 2001 Multimeter",
+            SupportsIdn = true,
+            IdnMatch = Keithley2001.MatchesIdn,
+            CreateDriver = (transport, pad) => new Keithley2001(transport, pad),
+            DriverType = typeof(Keithley2001),
+            Catalog = InstrumentCatalogs.ForKeithley2001,
+        },
+        new InstrumentDefinition
+        {
+            Key = "keithley-2002",
+            DisplayName = "Keithley 2002 Multimeter",
+            SupportsIdn = true,
+            IdnMatch = Keithley2002.MatchesIdn,
+            CreateDriver = (transport, pad) => new Keithley2002(transport, pad),
+            DriverType = typeof(Keithley2002),
+            Catalog = InstrumentCatalogs.ForKeithley2002,
+        },
     };
 
     public static InstrumentDefinition? FindByKey(string key) =>
