@@ -6,8 +6,8 @@ using NetGpib.Core.Instruments.Streaming;
 namespace NetGpib.Core.Instruments;
 
 // HP / Agilent / Keysight 34401A 6½-digit multimeter. Written from the 34401A User's Guide
-// (chapter 4 "Remote Interface Reference" and the SCPI command summary) - NOT YET TRIED on a
-// real meter:
+// (chapter 4 "Remote Interface Reference" and the SCPI command summary), checked on the user's
+// HP 34401A (firmware 11-5-3):
 //   - SCPI, with an error queue (SYST:ERR?). FUNC? answers "VOLT", "VOLT:AC", "CURR",
 //     "CURR:AC", "RES", "FRES", ... (DC functions without ":DC").
 //   - Resolution follows the integration time: 0.02 / 0.2 / 1 / 10 / 100 NPLC give 4½ / 5½ /
@@ -190,18 +190,31 @@ public sealed class Agilent34401A : ScpiInstrumentDriver, IMultimeter, IStreamin
     public StreamProtocol CreateStreamProtocol() => new Agilent34401aStreamProtocol(Address);
 }
 
-// Push readings: READ? answered via SRQ on MAV, like the Fluke 45 and the Keithleys. The meter
-// must take exactly one immediate reading per READ?, so the trigger setup is noted on the
-// first start, set to that, and put back afterwards.
-public sealed class Agilent34401aStreamProtocol(int address)
-    : DeferredQueryProtocol(address, ":READ?", Parse, TimeSpan.FromSeconds(30))
+// Push readings, without holding the bus while the meter measures. The 34401A can't use READ?
+// answered on MAV (as the Fluke 45 and the Keithleys do): it raises MAV ~60 ms after READ?,
+// long before it has a reading, then holds off the handshake until the measurement is done -
+// so the whole bus is held for each reading, and at 100 NPLC (3.4 s with autozero) the read
+// times out. Instead each reading is "INIT;*OPC": the OPC bit, through *ESE and ESB, raises SRQ
+// once the reading is in memory, and FETC? then answers at once.
+//
+// The meter must take exactly one immediate reading per INIT, so the trigger setup is noted on
+// the first start, set to that, and put back afterwards.
+public sealed class Agilent34401aStreamProtocol(int address) : StreamProtocol(address)
 {
+    private const byte StatusEsb = 1 << 5;
+
+    // OPC plus the error bits ScpiErrorReporter uses (60), so errors still raise ESB.
+    private const int StreamingEse = 61;
+    private const int NormalEse = 60;
+
     private string? _triggerSource;
     private string? _triggerCount;
     private string? _sampleCount;
+    private bool _outstanding;
+    private bool _resume;
 
-    private static InstrumentReading Parse(int address, string raw) =>
-        InstrumentReading.Single(address, "reading", Agilent34401A.ParseReading(raw), raw.Trim());
+    // 100 NPLC with autozero takes 3.4 s a reading.
+    public override TimeSpan Patience => TimeSpan.FromSeconds(30);
 
     protected override void OnFirstStart(GpibSession session)
     {
@@ -210,20 +223,86 @@ public sealed class Agilent34401aStreamProtocol(int address)
         _sampleCount = session.Query(":SAMP:COUN?").Trim();
     }
 
-    protected override void Prepare(GpibSession session)
+    protected override void Apply(GpibSession session, StreamMode mode)
     {
+        Cancel(session);
         session.Write(":TRIG:SOUR IMM");
         session.Write(":TRIG:COUN 1");
         session.Write(":SAMP:COUN 1");
+        session.Write("*CLS");
+        session.Write("*SRE 32");
+        if (mode == StreamMode.Continuous)
+            Begin(session);
     }
 
-    protected override void Unprepare(GpibSession session)
+    protected override void Restore(GpibSession session)
     {
+        Cancel(session);
+        session.Write("*SRE 0");
+        session.Write($"*ESE {NormalEse}");
         if (_triggerSource is { Length: > 0 } source)
             session.Write($":TRIG:SOUR {source}");
         if (_triggerCount is { Length: > 0 } triggers)
             session.Write($":TRIG:COUN {triggers}");
         if (_sampleCount is { Length: > 0 } samples)
             session.Write($":SAMP:COUN {samples}");
+    }
+
+    public override void Trigger(GpibSession session)
+    {
+        if (!_outstanding)
+            Begin(session);
+    }
+
+    public override InstrumentReading? Service(GpibSession session, byte status)
+    {
+        if (!_outstanding || (status & StatusEsb) == 0)
+            return null;
+        _outstanding = false;
+        var raw = session.Query(":FETC?").Trim();
+        if (Mode == StreamMode.Continuous)
+            Begin(session);
+        return InstrumentReading.Single(Address, "reading", Agilent34401A.ParseReading(raw), raw);
+    }
+
+    public override void BeforeExchange(GpibSession session)
+    {
+        _resume = _outstanding;
+        Cancel(session);
+    }
+
+    public override void AfterExchange(GpibSession session)
+    {
+        if (_resume && Mode != StreamMode.Off)
+            Begin(session);
+        _resume = false;
+    }
+
+    public override void Rearm(GpibSession session)
+    {
+        var wanted = _outstanding || Mode == StreamMode.Continuous;
+        Apply(session, Mode);
+        if (wanted && !_outstanding)
+            Begin(session);
+    }
+
+    private void Begin(GpibSession session)
+    {
+        // *CLS so ESB can only mean this reading is done (any exchange in between - the only
+        // source of errors - is cancelled first and checks its own errors), which saves an *ESR?
+        // per reading. *ESE every time: a driver's first exchange (e.g. a page reload while
+        // streaming) sets it back to the error bits only.
+        session.Write($"*CLS;*ESE {StreamingEse};:INIT;*OPC");
+        _outstanding = true;
+    }
+
+    // Device clear aborts the measurement; *CLS drops the pending *OPC and clears ESR.
+    private void Cancel(GpibSession session)
+    {
+        if (!_outstanding)
+            return;
+        _outstanding = false;
+        session.Clear();
+        session.Write("*CLS");
     }
 }
