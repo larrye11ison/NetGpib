@@ -1,4 +1,5 @@
 @inherits MeterControlsBase
+@using NetGpib.Core.Instruments.Streaming
 
 @*
   Keithley 2001 / 2002. Like the Fluke 45, the meter reports its setup, so the card loads
@@ -121,6 +122,21 @@
     };
 
     protected override string PlotChannel => _state is { } s ? FunctionLabel(s.Function) : "Reading";
+
+    // The meter sends its own resolution, set by digits and range ("+5.0043300E+00" is 8½
+    // digits on the 20 V range: 05.0043300), so show that many decimals rather than counting
+    // digits from the value, which would add one.
+    protected override string FormatValue(InstrumentReading reading, double value)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(reading.Values[0].Raw, @"[+-]?(\d+)(?:\.(\d*))?[Ee]([+-]?\d+)");
+        if (!match.Success)
+            return base.FormatValue(reading, value);
+        var digits = match.Groups[1].Value.TrimStart('0').Length + match.Groups[2].Value.Length;
+        var exponent = int.Parse(match.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture);
+        var decimals = Math.Max(match.Groups[2].Value.Length - exponent, 0);
+        return digits == 0 ? base.FormatValue(reading, value)
+            : value.ToString($"F{decimals}", System.Globalization.CultureInfo.InvariantCulture);
+    }
 
     protected override Task OnInitializedAsync() => RefreshStateAsync();
 

@@ -1,4 +1,5 @@
 using NetGpib.Core.Instruments;
+using NetGpib.Core.Instruments.Streaming;
 
 namespace NetGpib.Web.Components.Instruments;
 
@@ -21,6 +22,10 @@ public abstract class MeterControlsBase : InstrumentControlsBase
     // Shown under the readout.
     protected string? ReadError => StreamError;
 
+    // How a reading is shown: by default to the resolution setting's digit count.
+    protected virtual string FormatValue(InstrumentReading reading, double value) =>
+        ReadingFormat.Fixed(value, SignificantDigits);
+
     protected void ToggleLive()
     {
         if (IsLive)
@@ -32,7 +37,7 @@ public abstract class MeterControlsBase : InstrumentControlsBase
         StartStreaming(Meter, reading =>
         {
             var value = reading.Find("reading")?.Value;
-            var text = value is { } v ? ReadingFormat.Fixed(v, SignificantDigits) : "OVLD";
+            var text = value is { } v ? FormatValue(reading, v) : "OVLD";
             Reading = text;
             Overload = value is null;
             Plot(PlotChannel, Unit, value);

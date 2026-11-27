@@ -36,6 +36,12 @@ public sealed class ScpiErrorReporter : IErrorReporter
     public byte ErrorStatusMask { get; init; } = StatusEsb | StatusEav;
     public bool WaitWithOpcQuery { get; init; } = true;
 
+    // The query that waits for the command to be processed. *OPC? also waits for any measurement
+    // in progress to finish - which never happens on an instrument free-running with an infinite
+    // trigger count (the Keithley 2001/2002 from the front panel): there *STB? does instead, as
+    // queries are answered in order but without waiting for operations.
+    public string SyncQuery { get; init; } = "*OPC?";
+
     // Guards against an instrument that never reports "no error" (or a misparsed reply).
     public int MaxErrorsPerRead { get; init; } = 20;
 
@@ -50,7 +56,7 @@ public sealed class ScpiErrorReporter : IErrorReporter
     public IReadOnlyList<InstrumentError> CheckAfterCommand(GpibSession session)
     {
         if (WaitWithOpcQuery)
-            session.Query("*OPC?");
+            session.Query(SyncQuery);
 
         var status = session.SerialPoll();
         return (status & ErrorStatusMask) == 0 ? [] : ReadErrors(session);

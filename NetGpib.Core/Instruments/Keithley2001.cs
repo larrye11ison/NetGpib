@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using NetGpib.Core.Gpib;
+using NetGpib.Core.Instruments.Errors;
 using NetGpib.Core.Instruments.Streaming;
 
 namespace NetGpib.Core.Instruments;
@@ -8,7 +9,7 @@ namespace NetGpib.Core.Instruments;
 // Keithley 2001 (7½ digits) and 2002 (8½ digits) multimeters. Both speak SCPI with the same
 // command set, so one driver serves both; they differ in resolution (and in a few ranges the
 // common list below leaves out). Written from the 2001/2002 manuals' SCPI command summaries
-// (SENSe, INITiate, SYSTem:AZERo, FORMat) - NOT YET TRIED on the user's meters:
+// (SENSe, INITiate, SYSTem:AZERo, FORMat), checked on the user's meters:
 //   - Every function has its own range, digits, NPLC and filter settings, kept across
 //     function changes, so each command names the function (":SENS:VOLT:DC:DIG 8").
 //   - The front panel normally free-runs (INIT:CONT ON). READ? needs that off (it starts a
@@ -74,6 +75,11 @@ public abstract class KeithleyScpiDmm : ScpiInstrumentDriver, IMultimeter, IStre
     // ":DIG" setting n means n-1½ digits: 4 = 3½ ... 8 = 7½ (2001), 9 = 8½ (2002).
     public const int MinDigits = 4;
     public abstract int MaxDigits { get; }
+
+    // *OPC? never answers while the meter free-runs (see ScpiErrorReporter.SyncQuery).
+    private static readonly ScpiErrorReporter Reporter = new() { SyncQuery = "*STB?" };
+
+    protected override IErrorReporter? ErrorReporter => Reporter;
 
     // Integration time in power-line cycles: the speed/noise trade-off.
     public static IReadOnlyList<double> NplcChoices { get; } = [0.01, 0.1, 1, 10];
@@ -205,21 +211,37 @@ public sealed class KeithleyDmmStreamProtocol(int address)
     : DeferredQueryProtocol(address, ":READ?", Parse, TimeSpan.FromSeconds(30))
 {
     private bool _wasFreeRunning = true;
+    private string? _triggerSource;
+    private string? _triggerCount;
 
     private static InstrumentReading Parse(int address, string raw) =>
         InstrumentReading.Single(address, "reading", KeithleyScpiDmm.ParseReading(raw), raw.Trim());
 
-    protected override void OnFirstStart(GpibSession session) =>
+    // READ? only answers once the trigger model finishes, so it needs one immediate trigger.
+    // Free-running from the front panel, the trigger count is usually infinite (the 2002 came
+    // with "+9.9e37"): READ? then never answers, and every query after it is refused with
+    // -410 "Query interrupted". So note the trigger setup here and put it back in Unprepare.
+    protected override void OnFirstStart(GpibSession session)
+    {
         _wasFreeRunning = session.Query(":INIT:CONT?").Trim() is "1" or "ON";
+        _triggerSource = session.Query(":TRIG:SOUR?").Trim();
+        _triggerCount = session.Query(":TRIG:COUN?").Trim();
+    }
 
     protected override void Prepare(GpibSession session)
     {
         session.Write(":INIT:CONT OFF");
         session.Write(":ABOR");
+        session.Write(":TRIG:SOUR IMM");
+        session.Write(":TRIG:COUN 1");
     }
 
     protected override void Unprepare(GpibSession session)
     {
+        if (_triggerSource is { Length: > 0 } source)
+            session.Write($":TRIG:SOUR {source}");
+        if (_triggerCount is { Length: > 0 } count)
+            session.Write($":TRIG:COUN {count}");
         if (_wasFreeRunning)
             session.Write(":INIT:CONT ON");
     }
