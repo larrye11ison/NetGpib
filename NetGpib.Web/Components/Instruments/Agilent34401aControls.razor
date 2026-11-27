@@ -1,0 +1,197 @@
+@inherits MeterControlsBase
+@using NetGpib.Core.Instruments.Streaming
+
+@*
+  Agilent 34401A. The meter reports its setup, so the card loads function, range, integration
+  time, autozero and input impedance from it. Resolution follows the integration time (there's
+  no separate digits setting), and the meter sends readings in a fixed format, so the card
+  works out the displayed digits itself.
+*@
+
+<div class="instrument-layout">
+    <div class="display-col">
+        <Readout Value="@Reading" Unit="@Unit" Mode="@Annunciator" Live="@IsLive" Tick="@Stats.Frame" Rate="@Stats.Rate" Fault="@Overload" />
+        <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive" disabled="@(_state is null)">
+            @(IsLive ? "Stop" : "Run")
+        </button>
+        @if (ReadError is not null)
+        {
+            <p class="inline-error">@ReadError</p>
+        }
+    </div>
+
+    <div class="controls-col">
+        @if (_state is null)
+        {
+            @if (_otherFunction is not null)
+            {
+                <p class="hint">The meter is on @_otherFunction, which this card doesn't cover. Pick a function:</p>
+                <div class="control-row">
+                    <span class="control-label">Function</span>
+                    <Segmented TValue="Agilent34401aFunction" Options="Functions" Label="FunctionLabel"
+                               Selected="_ => false" OnSelect="SetFunctionAsync" Disabled="Busy" AriaLabel="Function" />
+                </div>
+            }
+            else
+            {
+                <div class="control-row">
+                    <button type="button" class="btn" disabled="@Busy" @onclick="RefreshStateAsync">State unknown - retry</button>
+                </div>
+            }
+        }
+        else
+        {
+            var state = _state;
+            <div class="control-row">
+                <span class="control-label">Function</span>
+                <Segmented TValue="Agilent34401aFunction" Options="Functions" Label="FunctionLabel"
+                           Selected="f => f == state.Function" OnSelect="SetFunctionAsync"
+                           Disabled="Busy" AriaLabel="Function" />
+            </div>
+            <div class="control-row">
+                <span class="control-label">Range</span>
+                <Segmented TValue="Agilent34401aRange?" Options="RangeOptions(state.Function)" Label="RangeLabel"
+                           Selected="r => r is null ? state.AutoRange : !state.AutoRange && SameRange(r.Value, state.Range)"
+                           OnSelect="SetRangeAsync" Disabled="Busy" AriaLabel="Range" />
+            </div>
+            <div class="control-row">
+                <span class="control-label" title="Integration time in power-line cycles, which also sets the resolution: longer is quieter but slower">NPLC</span>
+                @if (state.Nplc is { } nplc)
+                {
+                    <Segmented TValue="double" Options="Agilent34401A.NplcChoices" Label="InstrumentCatalogs.Agilent34401aNplcLabel"
+                               Selected="n => Math.Abs(n - nplc) < n * 0.01" OnSelect="SetNplcAsync"
+                               Disabled="Busy" AriaLabel="Integration time" />
+                }
+                else
+                {
+                    <span class="hint">Not used by the AC functions</span>
+                }
+            </div>
+        }
+        @if (CommandError is not null)
+        {
+            <p class="inline-error">@CommandError</p>
+        }
+    </div>
+</div>
+
+<details class="advanced">
+    <summary>More settings</summary>
+    <div class="advanced-body">
+        @if (_state is { } s)
+        {
+            <div class="field-grid">
+                <label class="field field-check">
+                    <input type="checkbox" checked="@s.Autozero" @onchange="OnAutozeroChangedAsync" disabled="@Busy" />
+                    <span>Autozero</span>
+                </label>
+                <label class="field field-check" title="10 GΩ on the 100 mV, 1 V and 10 V DC ranges, instead of 10 MΩ">
+                    <input type="checkbox" checked="@s.InputHighImpedance" @onchange="OnImpedanceChangedAsync" disabled="@Busy" />
+                    <span>DC input 10 GΩ</span>
+                </label>
+                <div class="field">
+                    <span class="field-label">Meter setup</span>
+                    <button type="button" class="btn btn-sm" disabled="@Busy" @onclick="RefreshStateAsync">Re-read from meter</button>
+                </div>
+            </div>
+        }
+        @BusTools
+    </div>
+</details>
+
+@code {
+    [Parameter, EditorRequired] public Agilent34401A Driver { get; set; } = default!;
+
+    private static readonly Agilent34401aFunction[] Functions = Enum.GetValues<Agilent34401aFunction>();
+
+    private Agilent34401aState? _state;
+    private string? _otherFunction;
+
+    protected override IMultimeter Meter => Driver;
+
+    // AC readings are 6½ digits too (their resolution isn't tied to an integration time).
+    protected override int SignificantDigits => _state?.Nplc is { } n ? Agilent34401A.DigitPositions(n) : 7;
+
+    protected override string Unit => _state?.Function switch
+    {
+        Agilent34401aFunction.DcVoltage or Agilent34401aFunction.AcVoltage => "V",
+        Agilent34401aFunction.DcCurrent or Agilent34401aFunction.AcCurrent => "A",
+        Agilent34401aFunction.Resistance2Wire or Agilent34401aFunction.Resistance4Wire => "Ω",
+        _ => "",
+    };
+
+    protected override string PlotChannel => _state is { } s ? FunctionLabel(s.Function) : "Reading";
+
+    // On a fixed range the digit positions count from its full scale, like the meter's display
+    // (6½ digits on the 10 V range is 10.00000: five decimals, even for a 5 V reading). On
+    // autorange the range isn't known reading by reading, so count from the value.
+    protected override string FormatValue(InstrumentReading reading, double value)
+    {
+        if (_state is not { AutoRange: false } s)
+            return base.FormatValue(reading, value);
+        var integerDigits = Math.Max((int)Math.Floor(Math.Log10(s.Range) + 1e-9) + 1, 0);
+        var decimals = Math.Max(SignificantDigits - integerDigits, 0);
+        return value.ToString($"F{decimals}", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    protected override Task OnInitializedAsync() => RefreshStateAsync();
+
+    private Task RefreshStateAsync() => RunCommandAsync(async () =>
+    {
+        _state = await Driver.GetStateAsync();
+        _otherFunction = _state is null ? (await Driver.GetFunctionNameAsync()).Trim().Trim('"') : null;
+    });
+
+    private string Annunciator
+    {
+        get
+        {
+            if (_state is not { } s)
+                return _otherFunction ?? "?";
+            var range = s.AutoRange ? "AUTO" : Agilent34401aRanges.Match(s.Function, s.Range)?.Label ?? s.Range.ToString("G4");
+            var text = $"{FunctionLabel(s.Function)} · {range}";
+            if (s.Nplc is { } n)
+                text += $" · {InstrumentCatalogs.Agilent34401aNplcLabel(n)} NPLC";
+            return text;
+        }
+    }
+
+    private static string FunctionLabel(Agilent34401aFunction f) => InstrumentCatalogs.Agilent34401aFunctionLabel(f);
+
+    private static IEnumerable<Agilent34401aRange?> RangeOptions(Agilent34401aFunction f) =>
+        [null, .. Agilent34401aRanges.For(f).Select(r => (Agilent34401aRange?)r)];
+
+    private static string RangeLabel(Agilent34401aRange? r) => r?.Label ?? "Auto";
+
+    private static bool SameRange(Agilent34401aRange r, double fullScale) =>
+        Math.Abs(Math.Log10(r.FullScale / fullScale)) < 0.1;
+
+    // Each function keeps its own range and integration time on the meter: read them back.
+    private Task SetFunctionAsync(Agilent34401aFunction function) => RunCommandAsync(async () =>
+    {
+        await Driver.SetFunctionAsync(function);
+        _state = await Driver.GetStateAsync();
+        _otherFunction = null;
+        Reading = null;
+    });
+
+    private Task SetRangeAsync(Agilent34401aRange? range) => range is { } r
+        ? RunCommandAsync(() => Driver.SetRangeAsync(_state!.Function, r.FullScale),
+            () => _state = _state! with { AutoRange = false, Range = r.FullScale })
+        : RunCommandAsync(() => Driver.SetAutoRangeAsync(_state!.Function), () => _state = _state! with { AutoRange = true });
+
+    private Task SetNplcAsync(double nplc) =>
+        RunCommandAsync(() => Driver.SetNplcAsync(_state!.Function, nplc), () => _state = _state! with { Nplc = nplc });
+
+    private Task OnAutozeroChangedAsync(ChangeEventArgs e)
+    {
+        var enabled = e.Value is true;
+        return RunCommandAsync(() => Driver.SetAutozeroAsync(enabled), () => _state = _state! with { Autozero = enabled });
+    }
+
+    private Task OnImpedanceChangedAsync(ChangeEventArgs e)
+    {
+        var enabled = e.Value is true;
+        return RunCommandAsync(() => Driver.SetInputHighImpedanceAsync(enabled), () => _state = _state! with { InputHighImpedance = enabled });
+    }
+}

@@ -105,6 +105,9 @@
                     case Fluke45 fluke:
                         <Fluke45Controls Driver="fluke" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;
+                    case Agilent34401A dmm34401:
+                        <Agilent34401aControls Driver="dmm34401" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        break;
                     case KeithleyScpiDmm kdmm:
                         <KeithleyDmmControls Driver="kdmm" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;

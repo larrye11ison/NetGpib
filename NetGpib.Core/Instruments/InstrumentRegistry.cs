@@ -48,6 +48,16 @@ public static class InstrumentRegistry
         },
         new InstrumentDefinition
         {
+            Key = "agilent-34401a",
+            DisplayName = "Agilent 34401A Multimeter",
+            SupportsIdn = true,
+            IdnMatch = Agilent34401A.MatchesIdn,
+            CreateDriver = (transport, pad) => new Agilent34401A(transport, pad),
+            DriverType = typeof(Agilent34401A),
+            Catalog = InstrumentCatalogs.ForAgilent34401A,
+        },
+        new InstrumentDefinition
+        {
             Key = "keithley-2001",
             DisplayName = "Keithley 2001 Multimeter",
             SupportsIdn = true,

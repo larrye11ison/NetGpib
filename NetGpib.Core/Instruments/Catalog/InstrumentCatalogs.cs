@@ -324,6 +324,98 @@ public static class InstrumentCatalogs
         _ => f.ToString(),
     };
 
+    // ---------------------------------------------------------------- Agilent 34401A
+
+    public static InstrumentCatalog ForAgilent34401A { get; } = new(
+    [
+        new InstrumentCommand
+        {
+            Key = "configure",
+            Label = "Function and range",
+            Parameters =
+            [
+                Choice("function", "Function", _ => ParameterChoice.FromEnum<Agilent34401aFunction>(Agilent34401aFunctionLabel),
+                    nameof(Agilent34401aFunction.DcVoltage)),
+                Choice("range", "Range", a =>
+                [
+                    new("auto", "Auto"),
+                    .. Agilent34401aRanges.For(a.Enum<Agilent34401aFunction>("function"))
+                        .Select(r => new ParameterChoice(r.FullScale.ToString("R", CultureInfo.InvariantCulture), r.Label)),
+                ], "auto"),
+            ],
+            Execute = async (d, a, _) =>
+            {
+                var dmm = (Agilent34401A)d;
+                var function = a.Enum<Agilent34401aFunction>("function");
+                await dmm.SetFunctionAsync(function);
+                if (a["range"] == "auto")
+                    await dmm.SetAutoRangeAsync(function);
+                else
+                    await dmm.SetRangeAsync(function, a.Number("range"));
+            },
+        },
+        new InstrumentCommand
+        {
+            Key = "nplc",
+            Label = "Integration time",
+            Help = "Power-line cycles per reading, for the function selected on the meter; also sets the resolution. DC functions only.",
+            Parameters =
+            [
+                Choice("nplc", "NPLC", _ => Agilent34401A.NplcChoices
+                    .Select(n => new ParameterChoice(n.ToString("R", CultureInfo.InvariantCulture), Agilent34401aNplcLabel(n)))
+                    .ToList(), "10"),
+            ],
+            Execute = async (d, a, _) =>
+            {
+                var dmm = (Agilent34401A)d;
+                var function = (await dmm.GetStateAsync())?.Function
+                    ?? throw new InvalidOperationException("The meter is on a function this app doesn't cover; pick one with \"Function and range\" first.");
+                await dmm.SetNplcAsync(function, a.Number("nplc"));
+            },
+        },
+        new InstrumentCommand
+        {
+            Key = "autozero",
+            Label = "Autozero",
+            Parameters = [Toggle("on", "Autozero on", "true")],
+            Execute = (d, a, _) => ((Agilent34401A)d).SetAutozeroAsync(a.Toggle("on")),
+        },
+        new InstrumentCommand
+        {
+            Key = "input-impedance",
+            Label = "DC input impedance",
+            Help = "10 GΩ on the 100 mV, 1 V and 10 V ranges instead of 10 MΩ.",
+            Parameters = [Toggle("high", "10 GΩ")],
+            Execute = (d, a, _) => ((Agilent34401A)d).SetInputHighImpedanceAsync(a.Toggle("high")),
+        },
+        new InstrumentCommand
+        {
+            Key = "display",
+            Label = "Display text",
+            Help = "Up to 12 characters. Leave empty to go back to the normal reading display.",
+            Parameters = [new ParameterDefinition { Key = "text", Label = "Text", Kind = ParameterKind.Text }],
+            Execute = (d, a, _) => ((Agilent34401A)d).SetDisplayTextAsync(a.Text("text")),
+        },
+    ],
+    [
+        new InstrumentMeasurement { Key = "reading", Label = "Reading", Read = ReadMeter },
+    ]);
+
+    public static string Agilent34401aFunctionLabel(Agilent34401aFunction f) => f switch
+    {
+        Agilent34401aFunction.DcVoltage => "DC V",
+        Agilent34401aFunction.AcVoltage => "AC V",
+        Agilent34401aFunction.DcCurrent => "DC A",
+        Agilent34401aFunction.AcCurrent => "AC A",
+        Agilent34401aFunction.Resistance2Wire => "Ω 2-wire",
+        Agilent34401aFunction.Resistance4Wire => "Ω 4-wire",
+        _ => f.ToString(),
+    };
+
+    // "10 (6½)": the integration time and the resolution it gives.
+    public static string Agilent34401aNplcLabel(double nplc) =>
+        $"{nplc.ToString("0.##", CultureInfo.InvariantCulture)} ({Agilent34401A.DigitPositions(nplc) - 1}½)";
+
     // ---------------------------------------------------------------- Keithley 2001 / 2002
 
     public static InstrumentCatalog ForKeithley2001 { get; } = KeithleyDmm(maxDigits: 8);
