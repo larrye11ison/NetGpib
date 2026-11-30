@@ -71,68 +71,75 @@ public static class InstrumentCatalogs
 
     private const string AutoRange = "Auto";
 
-    private static IReadOnlyList<ParameterChoice> Edc522RangeChoices(bool current) =>
+    private static IReadOnlyList<ParameterChoice> Edc522RangeChoices(Edc522Model model, bool current) =>
         [
             new(AutoRange, "Auto"),
-            .. Edc522Ranges.All.Where(r => r.IsCurrent() == current)
-                .Select(r => new ParameterChoice(r.ToString(), r == Edc522Range.Volts1000 ? "1000 V (option)" : r.Label())),
+            .. model.Ranges.Where(r => r.IsCurrent() == current)
+                .Select(r => new ParameterChoice(r.ToString(), r == Edc522Range.Volts1000 ? "1000 V (module)" : r.Label())),
         ];
 
     private static Edc522Range? Edc522RangeArg(ArgumentValues a) =>
         a.Text("range") is var text && text != AutoRange && Enum.TryParse<Edc522Range>(text, out var r) ? r : null;
 
-    public static InstrumentCatalog ForEdc522 { get; } = new(
-    [
-        new InstrumentCommand
-        {
-            Key = "voltage",
-            Label = "Set voltage",
-            Help = "Auto picks the smallest range that holds the value (100 mV, 10 V or 100 V).",
-            Parameters =
-            [
-                Number("volts", "Voltage", "V", -1111.11, 1111.11, "10"),
-                Choice("range", "Range", _ => Edc522RangeChoices(current: false), AutoRange),
-            ],
-            Execute = (d, a, _) => Edc(d).SetValueAsync(a.Number("volts"), current: false, Edc522RangeArg(a)),
-        },
-        new InstrumentCommand
-        {
-            Key = "current",
-            Label = "Set current",
-            Help = "Auto picks the smallest range that holds the value (10 mA or 100 mA).",
-            Parameters =
-            [
-                Number("amps", "Current", "A", -0.111111, 0.111111, "0.001"),
-                Choice("range", "Range", _ => Edc522RangeChoices(current: true), AutoRange),
-            ],
-            Execute = (d, a, _) => Edc(d).SetValueAsync(a.Number("amps"), current: true, Edc522RangeArg(a)),
-        },
-        new InstrumentCommand
-        {
-            Key = "crowbar",
-            Label = "Crowbar (output to zero)",
-            Help = "Shorts the output to zero, keeping the setting for when it's turned off again.",
-            Parameters = [Toggle("on", "Crowbar on", "true")],
-            Execute = async (d, a, _) =>
+    public static InstrumentCatalog ForEdc522 { get; } = Edc522Catalog(Edc522Model.Standard);
+    public static InstrumentCatalog ForEdc522OneVolt { get; } = Edc522Catalog(Edc522Model.WithOneVoltRange);
+
+    private static InstrumentCatalog Edc522Catalog(Edc522Model model)
+    {
+        var maxVolts = model.Has(Edc522Range.Volts1000) ? 1111.11 : 111.111;
+        return new(
+        [
+            new InstrumentCommand
             {
-                var (setting, _) = await Edc(d).GetStateAsync();
-                await Edc(d).SetCrowbarAsync(setting ?? new Edc522Setting(Edc522Range.Volts10, 0, false), a.Toggle("on"));
+                Key = "voltage",
+                Label = "Set voltage",
+                Help = "Auto picks the smallest range that holds the value.",
+                Parameters =
+                [
+                    Number("volts", "Voltage", "V", -maxVolts, maxVolts, "10"),
+                    Choice("range", "Range", _ => Edc522RangeChoices(model, current: false), AutoRange),
+                ],
+                Execute = (d, a, _) => Edc(d).SetValueAsync(a.Number("volts"), current: false, Edc522RangeArg(a)),
             },
-        },
-    ],
-    [
-        new InstrumentMeasurement
-        {
-            Key = "setting",
-            Label = "Set value",
-            // V or A, depending on the range it's set to.
-            Read = async d =>
+            new InstrumentCommand
             {
-                var (setting, _) = await Edc(d).GetStateAsync();
-                return setting is null ? null : setting.Crowbar ? 0 : setting.Value;
+                Key = "current",
+                Label = "Set current",
+                Help = "Auto picks the smallest range that holds the value (10 mA or 100 mA).",
+                Parameters =
+                [
+                    Number("amps", "Current", "A", -0.111111, 0.111111, "0.001"),
+                    Choice("range", "Range", _ => Edc522RangeChoices(model, current: true), AutoRange),
+                ],
+                Execute = (d, a, _) => Edc(d).SetValueAsync(a.Number("amps"), current: true, Edc522RangeArg(a)),
             },
-        },
-    ]);
+            new InstrumentCommand
+            {
+                Key = "crowbar",
+                Label = "Crowbar (output to zero)",
+                Help = "Shorts the output to zero, keeping the setting for when it's turned off again.",
+                Parameters = [Toggle("on", "Crowbar on", "true")],
+                Execute = async (d, a, _) =>
+                {
+                    var (setting, _) = await Edc(d).GetStateAsync();
+                    await Edc(d).SetCrowbarAsync(setting ?? new Edc522Setting(Edc522Range.Volts10, 0, false), a.Toggle("on"));
+                },
+            },
+        ],
+        [
+            new InstrumentMeasurement
+            {
+                Key = "setting",
+                Label = "Set value",
+                // V or A, depending on the range it's set to.
+                Read = async d =>
+                {
+                    var (setting, _) = await Edc(d).GetStateAsync();
+                    return setting is null ? null : setting.Crowbar ? 0 : setting.Value;
+                },
+            },
+        ]);
+    }
 
     private static Edc522 Edc(IInstrumentDriver d) => (Edc522)d;
 

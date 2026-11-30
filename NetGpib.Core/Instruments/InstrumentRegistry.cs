@@ -82,11 +82,21 @@ public static class InstrumentRegistry
             DisplayName = "Krohn-Hite 522 DC Voltage Standard",
             SupportsIdn = true,
             IdQuery = Edc522.IdQuery,
-            AfterProbeQuery = "?",
             IdnMatch = Edc522.MatchesIdn,
             CreateDriver = (transport, pad) => new Edc522(transport, pad),
             DriverType = typeof(Edc522),
             Catalog = InstrumentCatalogs.ForEdc522,
+        },
+        new InstrumentDefinition
+        {
+            Key = "edc-522-1v",
+            DisplayName = "Krohn-Hite 522 DC Voltage Standard (1 V option)",
+            SupportsIdn = true,
+            IdQuery = Edc522.IdQuery,
+            IdnMatch = Edc522.MatchesIdn,
+            CreateDriver = (transport, pad) => new Edc522OneVolt(transport, pad),
+            DriverType = typeof(Edc522OneVolt),
+            Catalog = InstrumentCatalogs.ForEdc522OneVolt,
         },
     };
 

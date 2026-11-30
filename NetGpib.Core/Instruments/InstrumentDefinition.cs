@@ -14,10 +14,6 @@ public sealed class InstrumentDefinition
     // something other than *IDN? are asked this instead, and never sent *IDN? once assigned.
     public string IdQuery { get; init; } = "*IDN?";
 
-    // Sent (and its answer ignored) after identifying it with IdQuery, to clear any error a
-    // probe of the bus left behind (e.g. the "*IDN?" a first scan sends everything).
-    public string? AfterProbeQuery { get; init; }
-
     public bool UsesStandardIdn => SupportsIdn && IdQuery == "*IDN?";
     public required Func<GpibTransport, int, IInstrumentDriver> CreateDriver { get; init; }
 

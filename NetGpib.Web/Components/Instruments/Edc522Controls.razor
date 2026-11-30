@@ -49,6 +49,10 @@
                 <button type="submit" class="btn btn-primary" disabled="@Busy">Apply</button>
             </div>
             <p class="hint">@RangeHint</p>
+            @if (!Driver.Model.OneVoltRange)
+            {
+                <p class="hint">If its range knob has a 1 V position, choose “Krohn-Hite 522 … (1 V option)” under More settings → Change instrument type: that option changes which code selects which range.</p>
+            }
         </form>
 
         @if (CommandError is not null)
@@ -84,7 +88,7 @@
     private double InputScale => _current ? 1e3 : 1;
 
     private IReadOnlyList<Edc522Range?> RangeOptions =>
-        [null, .. Edc522Ranges.All.Where(r => r.IsCurrent() == _current).Select(r => (Edc522Range?)r)];
+        [null, .. Driver.Model.Ranges.Where(r => r.IsCurrent() == _current).Select(r => (Edc522Range?)r)];
 
     private static string RangeLabel(Edc522Range? r) => r switch
     {
@@ -95,8 +99,9 @@
 
     private string RangeHint => _range switch
     {
-        null => _current ? "Auto: 10 mA range up to ±11.1111 mA, then 100 mA up to ±111.111 mA."
-                         : "Auto: 100 mV range up to ±111.111 mV, 10 V up to ±11.1111 V, then 100 V up to ±111.111 V.",
+        null => "Auto: " + string.Join(", then ", Driver.Model.Ranges
+            .Where(r => r.IsCurrent() == _current && r != Edc522Range.Volts1000)
+            .Select(r => $"{r.Label()} up to ±{r.Format(r.FullScale())}")) + ".",
         Edc522Range.Volts1000 => "* Only with the optional 1000 V module installed.",
         { } r => $"Up to ±{r.Format(r.FullScale())}, in steps of {r.Format(r.Step())}.",
     };
@@ -154,7 +159,7 @@
         var value = entered / InputScale;
         return RunCommandAsync(async () =>
         {
-            var range = _range ?? Edc522Ranges.Fitting(value, _current)
+            var range = _range ?? Driver.Model.Fitting(value, _current)
                 ?? throw new InvalidOperationException($"{entered} {InputUnit} is beyond every range of the 522.");
             await SetAsync(new Edc522Setting(range, value, Crowbar: false));
         });

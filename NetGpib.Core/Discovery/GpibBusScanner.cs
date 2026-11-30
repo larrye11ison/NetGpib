@@ -184,19 +184,19 @@ public sealed class GpibBusScanner
     {
         try
         {
-            var answer = await _transport.QueryAsync(pad, def.IdQuery, GpibTimeout.T1s).ConfigureAwait(false);
+            // Asked twice if need be: the 522 sometimes doesn't answer the first query after a
+            // string it rejected (such as the "*IDN?" just sent).
+            string answer;
+            try
+            {
+                answer = await _transport.QueryAsync(pad, def.IdQuery, GpibTimeout.T1s).ConfigureAwait(false);
+            }
+            catch (GpibException ex) when (!ex.IsAdapterFailure)
+            {
+                answer = await _transport.QueryAsync(pad, def.IdQuery, GpibTimeout.T1s).ConfigureAwait(false);
+            }
             if (def.IdnMatch?.Invoke(answer) != true)
                 return null;
-            if (def.AfterProbeQuery is { } after)
-            {
-                try
-                {
-                    await _transport.QueryAsync(pad, after, GpibTimeout.T1s).ConfigureAwait(false);
-                }
-                catch (GpibException)
-                {
-                }
-            }
             return answer.Trim();
         }
         catch (GpibException)
