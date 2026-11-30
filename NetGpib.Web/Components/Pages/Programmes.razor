@@ -104,6 +104,11 @@
                                     @onclick="() => RunAsync(programme)">Run</button>
                         }
                     </div>
+                    @if (_launching == p.Id && template is not null)
+                    {
+                        <StartOptions Programme="programme" Template="template" Busy="_starting"
+                                      OnStart="values => StartWithAsync(programme, values)" OnCancel="() => _launching = null" />
+                    }
                 </article>
             }
         </div>
@@ -142,6 +147,7 @@
     private IReadOnlyList<string> _error = [];
     private Guid? _confirmDelete;
     private bool _starting;
+    private Guid? _launching;
     private PeriodicTimer? _timer;
 
     protected override void OnInitialized()
@@ -189,13 +195,35 @@
         await Store.DeleteAsync(id);
     }
 
-    private async Task RunAsync(ProgrammeDefinition p)
+    // Settings asked at start (a run's length) are offered first.
+    private Task RunAsync(ProgrammeDefinition p)
+    {
+        if (StartOptionsHelper.Asked(ProgrammeTemplates.Find(p.TemplateKey)).Count > 0)
+        {
+            _launching = p.Id;
+            _error = [];
+            return Task.CompletedTask;
+        }
+        return StartAsync(p);
+    }
+
+    private async Task StartWithAsync(ProgrammeDefinition p, Dictionary<string, string> values)
+    {
+        var copy = p.Clone();
+        foreach (var (k, v) in values)
+            copy.Settings[k] = v;
+        await Store.SaveAsync(copy);
+        await StartAsync(copy);
+    }
+
+    private async Task StartAsync(ProgrammeDefinition p)
     {
         _starting = true;
         _error = [];
         try
         {
             var run = await Runner.StartAsync(p);
+            _launching = null;
             Nav.NavigateTo($"programmes/runs/{run.Id}");
         }
         catch (ProgrammeStartException ex)

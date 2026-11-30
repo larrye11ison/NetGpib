@@ -178,6 +178,8 @@ public static class ProgrammeTemplates
     public static readonly IReadOnlyList<ProgrammeTemplate> All =
     [
         new Battery.BatteryTestTemplate(),
+        new Calibrator.CalibratorCheckTemplate(Calibrator.CalibratorCheckTemplate.Flavour.Voltage),
+        new Calibrator.CalibratorCheckTemplate(Calibrator.CalibratorCheckTemplate.Flavour.Current),
     ];
 
     public static ProgrammeTemplate? Find(string? key) => All.FirstOrDefault(t => t.Key == key);

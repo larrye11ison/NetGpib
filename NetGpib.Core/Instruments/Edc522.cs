@@ -149,7 +149,7 @@ public sealed class Edc522Model
                 $"{range.Format(setting.Value)} is beyond the {range.Label()} range (at most ±{range.Format(range.FullScale())}).");
 
         var polarity = setting.Crowbar ? '0' : setting.Value < 0 && counts > 0 ? '-' : '+';
-        return polarity + EncodeDigits(counts) + Code(range);
+        return polarity + (setting.Digits ?? EncodeDigits(counts)) + Code(range);
     }
 
     // Six digits, most significant first, each 0-10 ("J" for 10). Ordinary decimal up to
@@ -197,7 +197,13 @@ public sealed class Edc522Model
 
 // What the 522 is set to. Crowbar: output shorted to zero (Value is then what it will go back
 // to); the 522 also crowbars itself after an overload.
-public sealed record Edc522Setting(Edc522Range Range, double Value, bool Crowbar);
+public sealed record Edc522Setting(Edc522Range Range, double Value, bool Crowbar)
+{
+    // The six digits to send instead of the usual ones, for the same value made another way
+    // ("0J0000" rather than "100000"): checks one digit's weight against another's. Must add up
+    // to Value.
+    public string? Digits { get; init; }
+}
 
 // The 522's answer to "?": "NOTHING WRONG", or one or more of DATA ERROR, NO 1000 VOLT MODULE
 // INSTALLED, CURRENT OVERLOAD, OVERLOAD, NOT PROGRAMMED (since power-on).

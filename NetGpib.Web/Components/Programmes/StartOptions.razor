@@ -1,0 +1,43 @@
+@* The programme settings marked AskAtStart (a run's length, say), offered when Run is pressed.
+   Edits a copy of the settings; Start hands the chosen values back to be saved and run. *@
+
+<div class="start-options" role="dialog" aria-label="Start @Programme.Name">
+    <div class="start-options-head">
+        <strong>Start “@Programme.Name”</strong>
+    </div>
+    <div class="start-options-body">
+        @foreach (var s in Asked)
+        {
+            <ParameterInput Definition="s" Values="_values" Args="Args" OnChanged="StateHasChanged" />
+        }
+    </div>
+    <div class="row-actions">
+        <button type="button" class="btn btn-ghost" disabled="@Busy" @onclick="OnCancel">Cancel</button>
+        <button type="button" class="btn btn-primary" disabled="@Busy" @onclick="StartAsync">@(Busy ? "Starting…" : "Start")</button>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ProgrammeDefinition Programme { get; set; } = default!;
+    [Parameter, EditorRequired] public ProgrammeTemplate Template { get; set; } = default!;
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback<Dictionary<string, string>> OnStart { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private Dictionary<string, string> _values = new();
+    private Guid _for;
+
+    private IEnumerable<ParameterDefinition> Asked => StartOptionsHelper.Asked(Template);
+
+    private ArgumentValues Args => Template.ProgrammeArgs(_values);
+
+    protected override void OnParametersSet()
+    {
+        if (_for == Programme.Id && _values.Count > 0)
+            return;
+        _for = Programme.Id;
+        _values = new Dictionary<string, string>(Programme.Settings);
+    }
+
+    private Task StartAsync() => OnStart.InvokeAsync(new Dictionary<string, string>(_values));
+}

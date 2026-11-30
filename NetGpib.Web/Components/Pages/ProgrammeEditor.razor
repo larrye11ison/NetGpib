@@ -44,6 +44,11 @@
 }
 else if (_programme is not null && _template is not null)
 {
+    @if (_launching)
+    {
+        <StartOptions Programme="_programme" Template="_template" Busy="_busy"
+                      OnStart="StartWithAsync" OnCancel="() => _launching = false" />
+    }
     @if (_startProblems.Count > 0)
     {
         <div class="banner banner-error">
@@ -213,6 +218,7 @@ else if (_programme is not null && _template is not null)
     private List<InstrumentRef> _instruments = new();
     private string _newPhaseType = "";
     private bool _busy;
+    private bool _launching;
     private bool _scanning;
 
     private bool IsDirty => _programme is not null && ProgrammeJson.Serialize(_programme) != _savedJson;
@@ -392,7 +398,28 @@ else if (_programme is not null && _template is not null)
         Nav.NavigateTo($"programmes/edit/{copy.Id}");
     }
 
-    private async Task RunAsync()
+    // Settings asked at start (a run's length) are offered first.
+    private Task RunAsync()
+    {
+        if (_programme is null)
+            return Task.CompletedTask;
+        if (StartOptionsHelper.Asked(_template).Count > 0)
+        {
+            _launching = true;
+            _startProblems = [];
+            return Task.CompletedTask;
+        }
+        return StartAsync();
+    }
+
+    private Task StartWithAsync(Dictionary<string, string> values)
+    {
+        foreach (var (k, v) in values)
+            _programme!.Settings[k] = v;
+        return StartAsync();
+    }
+
+    private async Task StartAsync()
     {
         if (_programme is null)
             return;
@@ -402,6 +429,7 @@ else if (_programme is not null && _template is not null)
         {
             await SaveCoreAsync();
             var run = await Runner.StartAsync(_programme);
+            _launching = false;
             Nav.NavigateTo($"programmes/runs/{run.Id}");
         }
         catch (ProgrammeStartException ex)

@@ -101,6 +101,10 @@ public sealed class ParameterDefinition
     public string Default { get; init; } = "";
     public string? Help { get; init; }
 
+    // A programme setting offered again each time the programme is started (e.g. how long a
+    // run should take), rather than only in the editor.
+    public bool AskAtStart { get; init; }
+
     // Choice options. They may depend on parameters listed *before* this one (a DMM's ranges
     // depend on the function chosen), which is why they're computed from the current values.
     public Func<ArgumentValues, IReadOnlyList<ParameterChoice>>? Choices { get; init; }

@@ -940,3 +940,9 @@ input[type=text].num-input { width: 5.5rem; }
 .output-choice > button.is-on.is-active .output-led { background: #3ee07a; box-shadow: 0 0 8px 1px #3ee07a; }
 .output-choice > button.is-crowbar.is-active { color: var(--warn-fg); background: var(--warn-bg); }
 .output-choice > button.is-crowbar.is-active .output-led { background: #f3b52a; box-shadow: 0 0 8px 1px #f3b52a; }
+
+/* Settings asked when a programme is started. */
+.start-options { margin-top: .75rem; padding: .75rem 1rem; border: 1px solid var(--border, #ccc); border-radius: 8px; background: var(--surface-2, rgba(127,127,127,.06)); display: flex; flex-direction: column; gap: .6rem; }
+.start-options-body { display: flex; flex-wrap: wrap; gap: .75rem; }
+.start-options-body select { max-width: 100%; }
+.start-options .row-actions { justify-content: flex-end; }
