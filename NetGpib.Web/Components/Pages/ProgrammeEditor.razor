@@ -236,8 +236,12 @@ else if (_programme is not null && _template is not null)
         if (Id is { } id)
         {
             _programme = Store.Get(id);
-            _savedJson = _programme is null ? null : ProgrammeJson.Serialize(_programme);
             _template = ProgrammeTemplates.Find(_programme?.TemplateKey);
+            // Channels that follow an instrument choice are brought into step before the saved
+            // form is noted, so a programme saved before they did doesn't open as "unsaved".
+            if (_programme is not null)
+                _template?.SyncFollowedChannels(_programme);
+            _savedJson = _programme is null ? null : ProgrammeJson.Serialize(_programme);
             if (_programme is null)
                 _loadError = "That programme doesn't exist (it may have been deleted).";
             else if (_template is null)
@@ -310,8 +314,51 @@ else if (_programme is not null && _template is not null)
             _programme!.FirstReadingDelaySeconds = s;
     });
 
-    private void SetRole(string key, string? value) => Changed(() =>
-        _programme!.Roles[key] = int.TryParse(value, out var address) ? _instruments.FirstOrDefault(i => i.Address == address) : null);
+    // Phases that used the old instrument (measurements and setup commands) move to the new one,
+    // where it has the same measurement or command; channels that follow the role always do.
+    private void SetRole(string key, string? value)
+    {
+        var programme = _programme!;
+        var old = programme.Roles.GetValueOrDefault(key);
+        var chosen = int.TryParse(value, out var address) ? _instruments.FirstOrDefault(i => i.Address == address) : null;
+        var moved = 0;
+        var kept = 0;
+        Changed(() =>
+        {
+            programme.Roles[key] = chosen;
+            if (old is not null && chosen is not null && old != chosen)
+            {
+                foreach (var phase in programme.Phases)
+                {
+                    foreach (var channel in phase.Channels.Where(c => c.Instrument == old && !_template!.IsFollowed(c.Key)))
+                    {
+                        if (chosen.Definition?.Catalog.FindMeasurement(channel.MeasurementKey) is not null)
+                        {
+                            channel.Instrument = chosen;
+                            moved++;
+                        }
+                        else
+                            kept++;
+                    }
+                    foreach (var step in phase.Setup.Where(s => s.Instrument == old))
+                    {
+                        if (chosen.Definition?.Catalog.FindCommand(step.CommandKey) is not null)
+                        {
+                            step.Instrument = chosen;
+                            moved++;
+                        }
+                        else
+                            kept++;
+                    }
+                }
+            }
+            _template!.SyncFollowedChannels(programme);
+        });
+        if (moved > 0 || kept > 0)
+            _message = $"{chosen!.ShortLabel} now used in place of {old!.ShortLabel} in the phases ({moved} changed"
+                + (kept > 0 ? $"; {kept} left on {old.ShortLabel}: {chosen.ShortLabel} can't do the same measurement or command" : "")
+                + ").";
+    }
 
     private void AddPhase()
     {
@@ -322,6 +369,7 @@ else if (_programme is not null && _template is not null)
             var phase = _template.CreatePhase(type, _programme!.Phases.LastOrDefault(), _instruments);
             ArgumentValues.Normalize(type.Settings, phase.Settings);
             _programme.Phases.Add(phase);
+            _template.SyncFollowedChannels(_programme);
         });
     }
 
@@ -348,6 +396,7 @@ else if (_programme is not null && _template is not null)
             foreach (var key in needed.Where(k => phase.Channels.All(c => c.Key != k)))
                 phase.Channels.Add(new ChannelBinding { Key = key });
         }
+        _template!.SyncFollowedChannels(_programme);
         _message = "Measurements copied to every phase.";
     }
 

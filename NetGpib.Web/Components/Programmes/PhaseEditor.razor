@@ -97,6 +97,22 @@
                                             <span title="@Template.FindChannel(c.Key)?.Help">@(Template.FindChannel(c.Key)?.Label ?? c.Key) <span class="muted">(@unit)</span></span>
                                         }
                                     </td>
+                                    @if (Template.FindChannel(c.Key)?.FollowsRole is { } followsRole)
+                                    {
+                                        var roleLabel = Template.Roles.FirstOrDefault(r => r.Key == followsRole)?.Label ?? followsRole;
+                                        <td colspan="2">
+                                            <span class="follows-role" title="Set in Instruments at the top: the programme controls this instrument as well as reading it">
+                                                @(c.Instrument?.ShortLabel ?? "None chosen")
+                                                @if (measurement is not null)
+                                                {
+                                                    <span class="muted"> · @measurement.Label</span>
+                                                }
+                                                <span class="hint">from Instruments: @roleLabel</span>
+                                            </span>
+                                        </td>
+                                    }
+                                    else
+                                    {
                                     <td>
                                         <select value="@(c.Instrument?.Address.ToString() ?? "")" aria-label="Instrument"
                                                 @onchange="e => SetAsync(() => SetInstrument(c, e.Value as string))">
@@ -127,6 +143,7 @@
                                             }
                                         }
                                     </td>
+                                    }
                                     <td>
                                         <input type="text" inputmode="decimal" class="num-input" value="@Num(c.Scale)" aria-label="Scale"
                                                @onchange="e => SetAsync(() => c.Scale = Parse(e.Value, 1))" />

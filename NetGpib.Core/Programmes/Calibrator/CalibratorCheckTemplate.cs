@@ -136,35 +136,22 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         },
     ];
 
-    // Meter C, when chosen, is measured in every phase: its binding is added to the run's copy
-    // of the programme rather than kept in each saved phase.
-    public override void PrepareForRun(ProgrammeDefinition snapshot)
-    {
-        var meterC = snapshot.Roles.GetValueOrDefault(MeterCRole);
-        foreach (var phase in snapshot.Phases)
-        {
-            phase.Channels.RemoveAll(c => c.Key == CChannel);
-            if (meterC is not null)
-                phase.Channels.Add(new ChannelBinding { Key = CChannel, Instrument = meterC, MeasurementKey = "reading" });
-        }
-    }
-
     public override IReadOnlyList<ChannelDefinition> Channels => IsCurrent ? CurrentChannels : VoltageChannels;
 
     private static readonly IReadOnlyList<ChannelDefinition> VoltageChannels =
     [
-        new ChannelDefinition { Key = SetChannel, Label = "522 setting", Unit = "V" },
-        new ChannelDefinition { Key = AChannel, Label = "Meter A", Unit = "V" },
-        new ChannelDefinition { Key = BChannel, Label = "Meter B", Unit = "V" },
-        new ChannelDefinition { Key = CChannel, Label = "Meter C", Unit = "V" },
+        new ChannelDefinition { Key = SetChannel, Label = "522 setting", Unit = "V", FollowsRole = SourceRole, FollowsMeasurement = "setting" },
+        new ChannelDefinition { Key = AChannel, Label = "Meter A", Unit = "V", FollowsRole = MeterARole, FollowsMeasurement = "reading" },
+        new ChannelDefinition { Key = BChannel, Label = "Meter B", Unit = "V", FollowsRole = MeterBRole, FollowsMeasurement = "reading" },
+        new ChannelDefinition { Key = CChannel, Label = "Meter C", Unit = "V", FollowsRole = MeterCRole, FollowsMeasurement = "reading" },
     ];
 
     private static readonly IReadOnlyList<ChannelDefinition> CurrentChannels =
     [
-        new ChannelDefinition { Key = SetChannel, Label = "522 setting", Unit = "A" },
-        new ChannelDefinition { Key = AChannel, Label = "Meter A (across resistor)", Unit = "V" },
-        new ChannelDefinition { Key = BChannel, Label = "Meter B (across resistor)", Unit = "V" },
-        new ChannelDefinition { Key = CChannel, Label = "Meter C (across resistor)", Unit = "V" },
+        new ChannelDefinition { Key = SetChannel, Label = "522 setting", Unit = "A", FollowsRole = SourceRole, FollowsMeasurement = "setting" },
+        new ChannelDefinition { Key = AChannel, Label = "Meter A (across resistor)", Unit = "V", FollowsRole = MeterARole, FollowsMeasurement = "reading" },
+        new ChannelDefinition { Key = BChannel, Label = "Meter B (across resistor)", Unit = "V", FollowsRole = MeterBRole, FollowsMeasurement = "reading" },
+        new ChannelDefinition { Key = CChannel, Label = "Meter C (across resistor)", Unit = "V", FollowsRole = MeterCRole, FollowsMeasurement = "reading" },
     ];
 
     public override IReadOnlyList<PhaseType> PhaseTypes { get; }

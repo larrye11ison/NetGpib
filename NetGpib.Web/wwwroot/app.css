@@ -946,3 +946,6 @@ input[type=text].num-input { width: 5.5rem; }
 .start-options-body { display: flex; flex-wrap: wrap; gap: .75rem; }
 .start-options-body select { max-width: 100%; }
 .start-options .row-actions { justify-content: flex-end; }
+
+/* A phase measurement taken from the programme's Instruments choice rather than chosen here. */
+.follows-role { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .5rem; }

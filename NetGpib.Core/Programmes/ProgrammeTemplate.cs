@@ -58,11 +58,35 @@ public abstract class ProgrammeTemplate
     // stopped, failed). Must not assume the phase that was running got to clean up.
     public virtual Task SafeStateAsync(Func<string, IInstrumentDriver?> role) => Task.CompletedTask;
 
-    // Adjusts the copy of the programme a run uses, before it is checked: e.g. measuring an
-    // optional role's instrument in every phase when one is assigned.
-    public virtual void PrepareForRun(ProgrammeDefinition snapshot)
+    // Points every channel that follows a role at that role's instrument, in every phase. A
+    // followed channel the phase type doesn't require (an optional role's) is there only while
+    // the role has an instrument. Scale and offset are kept.
+    public void SyncFollowedChannels(ProgrammeDefinition programme)
     {
+        foreach (var phase in programme.Phases)
+        {
+            var required = FindPhaseType(phase.TypeKey)?.ChannelKeys ?? [];
+            foreach (var channel in Channels.Where(c => c.FollowsRole is not null))
+            {
+                var instrument = programme.Roles.GetValueOrDefault(channel.FollowsRole!);
+                var binding = phase.Channels.FirstOrDefault(c => c.Key == channel.Key);
+                if (instrument is null && !required.Contains(channel.Key))
+                {
+                    phase.Channels.RemoveAll(c => c.Key == channel.Key);
+                    continue;
+                }
+                if (binding is null)
+                {
+                    binding = new ChannelBinding { Key = channel.Key };
+                    phase.Channels.Add(binding);
+                }
+                binding.Instrument = instrument;
+                binding.MeasurementKey = channel.FollowsMeasurement;
+            }
+        }
     }
+
+    public bool IsFollowed(string? channelKey) => FindChannel(channelKey)?.FollowsRole is not null;
 
     // Short extra text next to a setting's input, e.g. "0.4 C" next to a charge current.
     public virtual string? Hint(ParameterDefinition setting, ArgumentValues values, ArgumentValues programmeSettings) => null;
@@ -120,6 +144,12 @@ public sealed class ChannelDefinition
     public required string Label { get; init; }
     public required string Unit { get; init; }
     public string? Help { get; init; }
+
+    // Always measured on the instrument chosen for this role (with FollowsMeasurement), rather
+    // than chosen per phase: for channels the programme's own logic relies on, e.g. a meter it
+    // sets the range of. Kept in step by ProgrammeTemplate.SyncFollowedChannels.
+    public string? FollowsRole { get; init; }
+    public string? FollowsMeasurement { get; init; }
 }
 
 public abstract class PhaseType

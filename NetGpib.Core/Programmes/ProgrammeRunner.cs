@@ -101,7 +101,8 @@ public sealed class ProgrammeRunner
     public async Task<ProgrammeRun> StartAsync(ProgrammeDefinition definition)
     {
         var snapshot = definition.Clone();
-        ProgrammeTemplates.Find(snapshot.TemplateKey)?.PrepareForRun(snapshot);
+        // Saved before followed channels existed, or edited elsewhere: measure what the roles say.
+        ProgrammeTemplates.Find(snapshot.TemplateKey)?.SyncFollowedChannels(snapshot);
         lock (_gate)
         {
             if (_active is not null || _starting)

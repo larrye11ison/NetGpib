@@ -102,6 +102,9 @@ public static class ProgrammeValidator
                     : template.FindChannel(channel.Key)?.Label ?? channel.Key;
                 if (channel.IsExtra && string.IsNullOrWhiteSpace(channel.Label))
                     problems.Add($"{where}: give the extra measurement a name.");
+                // A followed channel without an instrument is its role's problem, reported above.
+                if (template.IsFollowed(channel.Key) && channel.Instrument is null)
+                    continue;
                 if (channel.Instrument is null || channel.Instrument.Definition?.Catalog.FindMeasurement(channel.MeasurementKey) is null)
                     problems.Add($"{where}: {label}: choose an instrument and measurement.");
                 if (!double.IsFinite(channel.Scale) || channel.Scale == 0 || !double.IsFinite(channel.Offset))
