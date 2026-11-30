@@ -624,7 +624,8 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             // The 522's asymmetry is the same whichever meter reads it; when the meters' figures
             // differ, one meter's + and − gains differ (by twice the gap, relative).
             var asymGapPpm = (rig.AsValue(Asym(p => p.A)) - rig.AsValue(Asym(p => p.B))) / value * 1e6;
-            if (Math.Abs(asymGapPpm) > 1)
+            var asymGapVolts = Math.Abs(Asym(p => p.A) - Asym(p => p.B));
+            if (Math.Abs(asymGapPpm) > 1 && asymGapVolts > 1e-6 + 3 * Math.Max(plus.Max(p => Math.Max(p.SeA, p.SeB)), minus.Max(p => Math.Max(p.SeA, p.SeB))))
                 rig.Result("Asymmetry gap", 2 * asymGapPpm, "ppm",
                     $"⚠ the meters disagree on the asymmetry: one meter's + and − readings differ by {Ppm(2 * asymGapPpm)} (the meter crossover phase and a third meter can tell which)");
 
@@ -704,6 +705,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             // A digit is "the 522's" when both meters see the same deviation and it's bigger than
             // the meters' linearity (2 ppm of range max for the 2001) plus noise.
             var flagged = new List<string>();
+            var noted = new List<string>();
             for (var i = 0; i < points.Count; i++)
             {
                 var (label, pot, value, p) = points[i];
@@ -712,16 +714,26 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
                 var shared = Math.Abs(ra[i]) > limit && Math.Abs(rb[i]) > limit && Math.Sign(ra[i]) == Math.Sign(rb[i])
                     && Math.Abs(ra[i] - rb[i]) <= limit;
                 var oneMeter = !shared && (Math.Abs(ra[i]) > limit || Math.Abs(rb[i]) > limit) && Math.Abs(ra[i] - rb[i]) > limit;
-                var tag = shared ? $" ⚠ both meters → 522 ({(Template.IsCurrent ? label : pot)})"
+                // A deviation both meters see is the 522's; it only matters beyond its spec at
+                // that value (the fit's gain and offset are already taken out).
+                var specPpm = SourceTolerance(range, value) / Nominal(range) * 1e6;
+                var outOfSpec = shared && Math.Abs((ra[i] + rb[i]) / 2) > specPpm;
+                var where = Template.IsCurrent ? label : pot;
+                var tag = outOfSpec ? $" ⚠ both meters → 522 digit beyond spec ±{N(specPpm, "0")} ({where})"
+                    : shared ? $" · both meters → 522 digit ({where}), within spec ±{N(specPpm, "0")}"
                     : oneMeter ? " ⚠ one meter only → that meter" : " ✓";
                 rig.Result($"{label} ({rig.Format(value)})", ra[i], "ppm of range",
                     $"{rig.NameA} {Ppm(ra[i])} · {rig.NameB} {Ppm(rb[i])}{tag}");
-                if (shared)
+                if (outOfSpec)
                     flagged.Add($"{label}{(Template.IsCurrent ? "" : $" ({pot})")}");
+                else if (shared)
+                    noted.Add($"{label}{(Template.IsCurrent ? "" : $" ({pot})")} {Ppm((ra[i] + rb[i]) / 2)}");
             }
-            var verdict = flagged.Count == 0
-                ? "✓ no digit deviates by more than ~3 ppm of range on both meters"
-                : $"⚠ both meters see a deviation at {string.Join(", ", flagged)}";
+            var verdict = flagged.Count > 0
+                ? $"⚠ both meters see a digit beyond the 522's spec at {string.Join(", ", flagged)}"
+                : noted.Count > 0
+                    ? $"✓ within spec; digit errors both meters see (ppm of range): {string.Join(", ", noted)}"
+                    : "✓ no digit deviates by more than ~3 ppm of range on both meters";
             rig.Note("Linearity verdict", verdict);
             return verdict;
         }
