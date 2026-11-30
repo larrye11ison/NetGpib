@@ -19,12 +19,22 @@
 
     <div class="controls-col">
         <div class="control-row">
-            <span class="control-label" title="Off shorts the output to zero (crowbar), keeping the setting">Output</span>
-            <button type="button" class="output-toggle @(Operating ? "is-on" : "")" disabled="@(Busy || _setting is null)"
-                    @onclick="ToggleOutputAsync" aria-pressed="@(Operating ? "true" : "false")">
-                <span class="output-led"></span>
-                @(Operating ? "ON" : "CROWBAR")
-            </button>
+            <span class="control-label" id="edc-output-@Address" title="Crowbar shorts the output to zero, keeping the setting">Output</span>
+            @* Both states always shown, the current one lit: a button labelled with only one of
+               them reads as an action ("crowbar it") when it's really the present state. *@
+            <div class="output-choice" role="radiogroup" aria-labelledby="edc-output-@Address">
+                @foreach (var crowbar in OutputStates)
+                {
+                    var active = _setting is { } s && s.Crowbar == crowbar;
+                    <button type="button" role="radio" aria-checked="@(active ? "true" : "false")"
+                            class="@(active ? "is-active" : "") @(crowbar ? "is-crowbar" : "is-on")"
+                            disabled="@(Busy || _setting is null)" @onclick="() => SetOutputAsync(crowbar)"
+                            title="@(crowbar ? "Short the output to zero, keeping the setting" : "Output the set value")">
+                        <span class="output-led"></span>
+                        @(crowbar ? "Crowbar" : "On")
+                    </button>
+                }
+            </div>
         </div>
 
         <form class="edc-form" @onsubmit="ApplyAsync">
@@ -165,8 +175,10 @@
         });
     }
 
-    private Task ToggleOutputAsync() => _setting is { } s
-        ? RunCommandAsync(() => SetAsync(s with { Crowbar = !s.Crowbar }))
+    private static readonly bool[] OutputStates = [false, true];
+
+    private Task SetOutputAsync(bool crowbar) => _setting is { } s && s.Crowbar != crowbar
+        ? RunCommandAsync(() => SetAsync(s with { Crowbar = crowbar }))
         : Task.CompletedTask;
 
     // Sends it, then reads back what the 522 now has (so an overload's crowbar shows).

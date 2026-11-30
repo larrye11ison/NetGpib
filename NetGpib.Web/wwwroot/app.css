@@ -908,3 +908,35 @@ input[type=text].num-input { width: 5.5rem; }
 .edc-form { display: flex; flex-direction: column; gap: 0.6rem; }
 .edc-form .control-row { align-items: end; flex-wrap: wrap; }
 .edc-form .hint { margin: 0; }
+
+/* Two-state output selector: both states always shown, the present one lit. */
+.output-choice {
+    display: inline-flex;
+    width: fit-content;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+}
+.output-choice > button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    height: 2.4rem;
+    padding: 0 1rem 0 0.85rem;
+    border: 0;
+    background: var(--surface);
+    color: var(--muted);
+    font: inherit;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    cursor: pointer;
+}
+.output-choice > button + button { border-left: 1px solid var(--border-strong); }
+.output-choice > button:hover:not(:disabled):not(.is-active) { background: var(--surface-2); color: inherit; }
+.output-choice > button:disabled { cursor: default; }
+.output-choice > button.is-active { cursor: default; }
+.output-choice > button.is-on.is-active { color: var(--ok-fg); background: var(--ok-bg); }
+.output-choice > button.is-on.is-active .output-led { background: #3ee07a; box-shadow: 0 0 8px 1px #3ee07a; }
+.output-choice > button.is-crowbar.is-active { color: var(--warn-fg); background: var(--warn-bg); }
+.output-choice > button.is-crowbar.is-active .output-led { background: #f3b52a; box-shadow: 0 0 8px 1px #f3b52a; }
