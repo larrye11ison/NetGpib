@@ -332,7 +332,7 @@ public sealed class ProgrammeRunner
     }
 
     private static string ChannelLabel(ProgrammeTemplate template, ChannelBinding b) =>
-        b.IsExtra ? b.Label ?? "Extra" : template.FindChannel(b.Key)?.Label ?? b.Key;
+        b.IsExtra ? b.Label ?? "Extra" : template.FindChannel(b.Key)?.RunLabel(b.Instrument) ?? b.Key;
 
     private static string ChannelUnit(ProgrammeTemplate template, ChannelBinding b) =>
         b.IsExtra ? b.Unit ?? "" : template.FindChannel(b.Key)?.Unit ?? "";

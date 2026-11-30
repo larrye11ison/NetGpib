@@ -150,6 +150,13 @@ public sealed class ChannelDefinition
     // sets the range of. Kept in step by ProgrammeTemplate.SyncFollowedChannels.
     public string? FollowsRole { get; init; }
     public string? FollowsMeasurement { get; init; }
+
+    // In runs (graph legend, workbook columns) named after its instrument rather than Label:
+    // a format with {0} = the instrument, e.g. "{0}" → "2001 @17". Null keeps Label.
+    public string? InstrumentLabel { get; init; }
+
+    public string RunLabel(InstrumentRef? instrument) =>
+        InstrumentLabel is not null && instrument is not null ? string.Format(InstrumentLabel, instrument.ShortLabel) : Label;
 }
 
 public abstract class PhaseType

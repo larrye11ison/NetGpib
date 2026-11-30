@@ -141,17 +141,17 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
     private static readonly IReadOnlyList<ChannelDefinition> VoltageChannels =
     [
         new ChannelDefinition { Key = SetChannel, Label = "522 setting", Unit = "V", FollowsRole = SourceRole, FollowsMeasurement = "setting" },
-        new ChannelDefinition { Key = AChannel, Label = "Meter A", Unit = "V", FollowsRole = MeterARole, FollowsMeasurement = "reading" },
-        new ChannelDefinition { Key = BChannel, Label = "Meter B", Unit = "V", FollowsRole = MeterBRole, FollowsMeasurement = "reading" },
-        new ChannelDefinition { Key = CChannel, Label = "Meter C", Unit = "V", FollowsRole = MeterCRole, FollowsMeasurement = "reading" },
+        new ChannelDefinition { Key = AChannel, Label = "Meter A", Unit = "V", InstrumentLabel = "{0}", FollowsRole = MeterARole, FollowsMeasurement = "reading" },
+        new ChannelDefinition { Key = BChannel, Label = "Meter B", Unit = "V", InstrumentLabel = "{0}", FollowsRole = MeterBRole, FollowsMeasurement = "reading" },
+        new ChannelDefinition { Key = CChannel, Label = "Meter C", Unit = "V", InstrumentLabel = "{0}", FollowsRole = MeterCRole, FollowsMeasurement = "reading" },
     ];
 
     private static readonly IReadOnlyList<ChannelDefinition> CurrentChannels =
     [
         new ChannelDefinition { Key = SetChannel, Label = "522 setting", Unit = "A", FollowsRole = SourceRole, FollowsMeasurement = "setting" },
-        new ChannelDefinition { Key = AChannel, Label = "Meter A (across resistor)", Unit = "V", FollowsRole = MeterARole, FollowsMeasurement = "reading" },
-        new ChannelDefinition { Key = BChannel, Label = "Meter B (across resistor)", Unit = "V", FollowsRole = MeterBRole, FollowsMeasurement = "reading" },
-        new ChannelDefinition { Key = CChannel, Label = "Meter C (across resistor)", Unit = "V", FollowsRole = MeterCRole, FollowsMeasurement = "reading" },
+        new ChannelDefinition { Key = AChannel, Label = "Meter A (across resistor)", Unit = "V", InstrumentLabel = "{0} (across resistor)", FollowsRole = MeterARole, FollowsMeasurement = "reading" },
+        new ChannelDefinition { Key = BChannel, Label = "Meter B (across resistor)", Unit = "V", InstrumentLabel = "{0} (across resistor)", FollowsRole = MeterBRole, FollowsMeasurement = "reading" },
+        new ChannelDefinition { Key = CChannel, Label = "Meter C (across resistor)", Unit = "V", InstrumentLabel = "{0} (across resistor)", FollowsRole = MeterCRole, FollowsMeasurement = "reading" },
     ];
 
     public override IReadOnlyList<PhaseType> PhaseTypes { get; }
