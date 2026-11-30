@@ -33,9 +33,11 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
     public const string SourceRole = "source";
     public const string MeterARole = "meterA";
     public const string MeterBRole = "meterB";
+    public const string MeterCRole = "meterC";
     public const string SetChannel = "set";
     public const string AChannel = "a";
     public const string BChannel = "b";
+    public const string CChannel = "c";
 
     private const string Quick = "quick";
     private const string Standard = "standard";
@@ -125,7 +127,27 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             Key = MeterBRole, Label = "Meter B", Capability = typeof(KeithleyScpiDmm),
             Help = "The second opinion. Its range, NPLC and filter are set by the programme.",
         },
+        new RoleDefinition
+        {
+            Key = MeterCRole, Label = "Meter C (referee, optional)", Capability = typeof(IMultimeter),
+            AnyOf = [typeof(Agilent34401A), typeof(KeithleyScpiDmm)], Optional = true,
+            Help = "A third meter (e.g. a 34401A) to settle where A and B disagree: which one's ± readings or 100 V "
+                + "range is off. Measured in every phase when chosen; its range and NPLC are set by the programme.",
+        },
     ];
+
+    // Meter C, when chosen, is measured in every phase: its binding is added to the run's copy
+    // of the programme rather than kept in each saved phase.
+    public override void PrepareForRun(ProgrammeDefinition snapshot)
+    {
+        var meterC = snapshot.Roles.GetValueOrDefault(MeterCRole);
+        foreach (var phase in snapshot.Phases)
+        {
+            phase.Channels.RemoveAll(c => c.Key == CChannel);
+            if (meterC is not null)
+                phase.Channels.Add(new ChannelBinding { Key = CChannel, Instrument = meterC, MeasurementKey = "reading" });
+        }
+    }
 
     public override IReadOnlyList<ChannelDefinition> Channels => IsCurrent ? CurrentChannels : VoltageChannels;
 
@@ -134,6 +156,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         new ChannelDefinition { Key = SetChannel, Label = "522 setting", Unit = "V" },
         new ChannelDefinition { Key = AChannel, Label = "Meter A", Unit = "V" },
         new ChannelDefinition { Key = BChannel, Label = "Meter B", Unit = "V" },
+        new ChannelDefinition { Key = CChannel, Label = "Meter C", Unit = "V" },
     ];
 
     private static readonly IReadOnlyList<ChannelDefinition> CurrentChannels =
@@ -141,6 +164,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         new ChannelDefinition { Key = SetChannel, Label = "522 setting", Unit = "A" },
         new ChannelDefinition { Key = AChannel, Label = "Meter A (across resistor)", Unit = "V" },
         new ChannelDefinition { Key = BChannel, Label = "Meter B (across resistor)", Unit = "V" },
+        new ChannelDefinition { Key = CChannel, Label = "Meter C (across resistor)", Unit = "V" },
     ];
 
     public override IReadOnlyList<PhaseType> PhaseTypes { get; }
@@ -211,9 +235,13 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         // 0 V rather than crowbar: this 522's firmware answers crowbar with DATA ERROR.
         if (role(SourceRole) is Edc522 source)
             await source.SetAsync(new Edc522Setting(Edc522Range.Volts10, 0, Crowbar: false));
-        foreach (var key in new[] { MeterARole, MeterBRole })
+        foreach (var key in new[] { MeterARole, MeterBRole, MeterCRole })
+        {
             if (role(key) is KeithleyScpiDmm meter)
                 await meter.SetAutoRangeAsync(KeithleyDmmFunction.DcVoltage);
+            else if (role(key) is Agilent34401A hp)
+                await hp.SetAutoRangeAsync(Agilent34401aFunction.DcVoltage);
+        }
     }
 
     // ------------------------------------------------------------------ length profiles
@@ -289,10 +317,34 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
 
     // One point's readings: means, standard deviations and counts per meter, in volts at the
     // meters (across the resistor for Current).
-    internal sealed record Point(double Set, double A, double B, double SdA, double SdB, int Count)
+    // C and SdC are NaN without a meter C.
+    internal sealed record Point(double Set, double A, double B, double SdA, double SdB, int Count,
+        double C = double.NaN, double SdC = double.NaN)
     {
         public double SeA => Count > 1 ? SdA / Math.Sqrt(Count) : double.NaN;
         public double SeB => Count > 1 ? SdB / Math.Sqrt(Count) : double.NaN;
+        public double SeC => Count > 1 ? SdC / Math.Sqrt(Count) : double.NaN;
+    }
+
+    // HP 34401A DC volts, 1-year spec (ppm of reading + ppm of range), by range full scale.
+    private static (double Reading, double Range) Hp34401aSpec(double fullScale) => fullScale switch
+    {
+        <= 0.15 => (50, 35),
+        <= 1.5 => (40, 7),
+        <= 15 => (35, 5),
+        <= 150 => (45, 6),
+        _ => (45, 10),
+    };
+
+    // Which of two meters a third sides with, from their differences to it (same units):
+    // "A", "B", or null when it can't tell (both close, or both far).
+    internal static string? Sides(double aMinusC, double bMinusC, double resolution)
+    {
+        var a = Math.Abs(aMinusC);
+        var b = Math.Abs(bMinusC);
+        if (Math.Abs(a - b) <= resolution)
+            return null;
+        return a < b ? "A" : "B";
     }
 
     // The instruments as one phase drives them.
@@ -300,7 +352,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
     {
         private readonly IPhaseContext _ctx;
         private readonly CalibratorCheckTemplate _template;
-        private readonly Dictionary<KeithleyScpiDmm, double> _meterRange = new();
+        private readonly Dictionary<IMultimeter, double> _meterRange = new();
 
         public Rig(IPhaseContext ctx, CalibratorCheckTemplate template)
         {
@@ -309,6 +361,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             Source = ctx.Role<Edc522>(SourceRole);
             MeterA = ctx.Role<KeithleyScpiDmm>(MeterARole);
             MeterB = ctx.Role<KeithleyScpiDmm>(MeterBRole);
+            MeterC = ctx.OptionalRole<IMultimeter>(MeterCRole);
             Length = ctx.ProgrammeSettings["length"];
             Settle = TimeSpan.FromSeconds(ctx.Settings.Number("settle"));
             Readings = Math.Max(1, ctx.Settings.Integer("readings"));
@@ -321,6 +374,8 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         public Edc522 Source { get; }
         public KeithleyScpiDmm MeterA { get; }
         public KeithleyScpiDmm MeterB { get; }
+        public IMultimeter? MeterC { get; }
+        public bool HasC => MeterC is not null;
         public string Length { get; }
         public TimeSpan Settle { get; }
         public int Readings { get; }
@@ -332,13 +387,39 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         public string Unit => IsCurrent ? "A" : "V";
         public string NameA => MeterName(MeterA, "A");
         public string NameB => MeterName(MeterB, "B");
+        public string NameC => MeterC is null ? "C" : MeterName(MeterC, "C");
 
-        private static string MeterName(KeithleyScpiDmm m, string fallback) => m switch
+        private static string MeterName(IMultimeter m, string fallback) => m switch
         {
             Keithley2002 => "2002",
             Keithley2001 => "2001",
+            Agilent34401A => "34401A",
             _ => fallback,
         };
+
+        // The range meter C reads on when A and B are on fullScaleA (a Keithley range) for this
+        // voltage. A 34401A's ranges are decades (0.1 ... 1000 V, 20 % over): the one that holds
+        // both the voltage and about half of A's range, so C stays put whenever A does.
+        public double RangeC(double fullScaleA, double volts)
+        {
+            if (MeterC is not Agilent34401A)
+                return fullScaleA;
+            var need = Math.Max(Math.Abs(volts), fullScaleA / 2.1);
+            return Agilent34401aRanges.For(Agilent34401aFunction.DcVoltage).Select(r => r.FullScale)
+                .First(fs => need <= fs * 1.2 || fs >= 1000);
+        }
+
+        // Meter C's spec at this voltage on this range (V).
+        public double ToleranceC(double fullScaleC, double volts)
+        {
+            if (MeterC is not Agilent34401A)
+                return MeterTolerance(fullScaleC, volts, Allowance);
+            var (reading, range) = Hp34401aSpec(fullScaleC);
+            return (reading * Math.Abs(volts) + range * fullScaleC) / 1e6;
+        }
+
+        // A difference of meter C's reading from A's or B's that is beyond its noise (V).
+        public double ResolutionC(Point p) => 3 * Math.Max(Math.Max(p.SeA, p.SeB), p.SeC) + 0.3e-6;
 
         // The voltage the meters see for a 522 value.
         public double MeterVolts(double value) => IsCurrent ? value * Shunt : value;
@@ -351,7 +432,27 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         {
             var nplc = Length == Quick ? 1 : 10;
             var filter = Length == Long;
-            foreach (var m in new[] { MeterA, MeterB })
+            var keithleys = new List<KeithleyScpiDmm> { MeterA, MeterB };
+            if (MeterC is KeithleyScpiDmm kc)
+                keithleys.Add(kc);
+            if (MeterC is Agilent34401A hp)
+            {
+                // No digital filter; a longer integration (100 NPLC) on Long runs instead.
+                var hpNplc = Length == Long ? 100 : nplc;
+                await hp.SetFunctionAsync(Agilent34401aFunction.DcVoltage);
+                await hp.SetNplcAsync(Agilent34401aFunction.DcVoltage, hpNplc);
+                await hp.SetInputHighImpedanceAsync(true);
+                try
+                {
+                    await hp.SetAutozeroAsync(true);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _ctx.Log($"34401A: autozero not changed ({ex.Message}).");
+                }
+                _ctx.Log($"Meter C (34401A): DC volts, NPLC {hpNplc}, autozero on, 10 GΩ input.");
+            }
+            foreach (var m in keithleys)
             {
                 await m.SetFunctionAsync(KeithleyDmmFunction.DcVoltage);
                 // Seen refused with -221 "Settings conflict" on a later phase although it was
@@ -375,17 +476,28 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             _ctx.Log($"Meters: DC volts, NPLC {nplc}, autozero on, filter {(filter ? "repeating ×10" : "off")}.");
         }
 
-        public async Task SetMeterRangesAsync(double fullScaleA, double fullScaleB)
+        // volts: what the meters are about to read, for choosing meter C's range.
+        public async Task SetMeterRangesAsync(double fullScaleA, double fullScaleB, double volts)
         {
             await SetRangeAsync(MeterA, fullScaleA);
             await SetRangeAsync(MeterB, fullScaleB);
+            if (MeterC is not null)
+                await SetRangeAsync(MeterC, RangeC(fullScaleA, volts));
         }
 
-        private async Task SetRangeAsync(KeithleyScpiDmm meter, double fullScale)
+        private async Task SetRangeAsync(IMultimeter meter, double fullScale)
         {
             if (_meterRange.TryGetValue(meter, out var current) && current == fullScale)
                 return;
-            await meter.SetRangeAsync(KeithleyDmmFunction.DcVoltage, fullScale);
+            switch (meter)
+            {
+                case KeithleyScpiDmm k:
+                    await k.SetRangeAsync(KeithleyDmmFunction.DcVoltage, fullScale);
+                    break;
+                case Agilent34401A hp:
+                    await hp.SetRangeAsync(Agilent34401aFunction.DcVoltage, fullScale);
+                    break;
+            }
             _meterRange[meter] = fullScale;
         }
 
@@ -406,7 +518,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
                 _ctx.Log($"Warning: {Format(setting.Value)} on the output - hazardous voltage on the terminals.");
             var rangeA = meterRange ?? MeterRange(volts);
             await Source.SetAsync(setting);
-            await SetMeterRangesAsync(rangeA, meterRangeB ?? rangeA);
+            await SetMeterRangesAsync(rangeA, meterRangeB ?? rangeA, volts);
 
             _ctx.SetStatus($"{label}: settling {Settle.TotalSeconds:0} s", progress);
             if (Settle > TimeSpan.Zero)
@@ -414,6 +526,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
 
             var a = new List<double>();
             var b = new List<double>();
+            var c = new List<double>();
             for (var i = 0; i < Readings; i++)
             {
                 _ctx.SetStatus($"{label}: reading {i + 1} of {Readings}", progress);
@@ -422,10 +535,15 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
                     a.Add(va);
                 if (sample[BChannel] is { } vb)
                     b.Add(vb);
+                if (HasC && sample[CChannel] is { } vc)
+                    c.Add(vc);
             }
-            if (a.Count == 0 || b.Count == 0)
-                throw new ProgrammeAbortException($"{label}: no usable readings from {(a.Count == 0 ? NameA : NameB)} (overloaded?).");
-            return new Point(setting.Crowbar ? 0 : setting.Value, a.Average(), b.Average(), Sd(a), Sd(b), Math.Min(a.Count, b.Count));
+            if (a.Count == 0 || b.Count == 0 || (HasC && c.Count == 0))
+                throw new ProgrammeAbortException(
+                    $"{label}: no usable readings from {(a.Count == 0 ? NameA : b.Count == 0 ? NameB : NameC)} (overloaded?).");
+            var count = HasC ? Math.Min(Math.Min(a.Count, b.Count), c.Count) : Math.Min(a.Count, b.Count);
+            return new Point(setting.Crowbar ? 0 : setting.Value, a.Average(), b.Average(), Sd(a), Sd(b), count,
+                HasC ? c.Average() : double.NaN, HasC ? Sd(c) : double.NaN);
         }
 
         public string Format(double value) => IsCurrent
@@ -538,6 +656,8 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             var crowbar = await rig.MeasureAsync(At(Edc522Range.Volts10, 0, crowbar: true), "Crowbar", 0, meterRange: 0.2);
             rig.Result($"Crowbar · {rig.NameA}", crowbar.A, "V", $"{Micro(crowbar.A)} (meter offset + thermal EMF)");
             rig.Result($"Crowbar · {rig.NameB}", crowbar.B, "V", $"{Micro(crowbar.B)} (meter offset + thermal EMF)");
+            if (rig.HasC)
+                rig.Result($"Crowbar · {rig.NameC}", crowbar.C, "V", $"{Micro(crowbar.C)} (meter offset + thermal EMF)");
 
             var worst = 0.0;
             var i = 1;
@@ -555,6 +675,11 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
                     $"{Micro(zeroA, rig.Unit)} {Mark(zeroA, tol)} (spec ±{N(tol * 1e6, "0.##")} µ{rig.Unit})");
                 rig.Result($"{range.Label()} zero · {rig.NameB}", zeroB, rig.Unit,
                     $"{Micro(zeroB, rig.Unit)} {Mark(zeroB, tol)} · meters {(agree ? "agree" : "differ")}");
+                if (rig.HasC)
+                {
+                    var zeroC = rig.AsValue(p.C - crowbar.C);
+                    rig.Result($"{range.Label()} zero · {rig.NameC}", zeroC, rig.Unit, $"{Micro(zeroC, rig.Unit)} {Mark(zeroC, tol)}");
+                }
                 worst = Math.Max(worst, Math.Max(Math.Abs(zeroA), Math.Abs(zeroB)) / tol);
             }
             var verdict = worst <= 1 ? "✓ every range's zero within the 522's spec" : $"⚠ a zero is {N(worst, "0.0")}× the 522's spec";
@@ -627,10 +752,44 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             var asymGapVolts = Math.Abs(Asym(p => p.A) - Asym(p => p.B));
             if (Math.Abs(asymGapPpm) > 1 && asymGapVolts > 1e-6 + 3 * Math.Max(plus.Max(p => Math.Max(p.SeA, p.SeB)), minus.Max(p => Math.Max(p.SeA, p.SeB))))
                 rig.Result("Asymmetry gap", 2 * asymGapPpm, "ppm",
-                    $"⚠ the meters disagree on the asymmetry: one meter's + and − readings differ by {Ppm(2 * asymGapPpm)} (the meter crossover phase and a third meter can tell which)");
+                    $"⚠ the meters disagree on the asymmetry: one meter's + and − readings differ by {Ppm(2 * asymGapPpm)}"
+                    + (rig.HasC ? "" : " (a third meter, Meter C, can tell which)"));
+
+            var referee = "";
+            if (rig.HasC)
+            {
+                var magC = rig.AsValue(Mag(p => p.C));
+                var errC = (magC - value) / value * 1e6;
+                var fsC = rig.RangeC(fs, meterVolts);
+                var tolC = rig.ToleranceC(fsC, meterVolts) / Math.Abs(meterVolts) * 1e6;
+                rig.Result($"{rig.NameC} magnitude", errC, "ppm", $"{Ppm(errC)} vs setting {Mark(errC, tolSourcePpm + tolC)}");
+                var asymC = rig.AsValue(Asym(p => p.C));
+                rig.Result($"Asymmetry · {rig.NameC}", asymC, rig.Unit, Micro(asymC, rig.Unit));
+
+                // The 522's asymmetry is the same for all three: the meter whose figure stands
+                // apart from the other two is the one whose + and − readings differ.
+                var resolution = rig.AsValue(rig.ResolutionC(plus[0]) + 1e-6);
+                var asymA = rig.AsValue(Asym(p => p.A));
+                var asymB = rig.AsValue(Asym(p => p.B));
+                if (Math.Abs(asymA - asymB) > resolution)
+                {
+                    var side = Sides(asymA - asymC, asymB - asymC, resolution);
+                    var odd = side == "A" ? rig.NameB : side == "B" ? rig.NameA : null;
+                    var text = odd is null
+                        ? $"{rig.NameC} can't tell: {Micro(asymC, rig.Unit)}, between {rig.NameA} and {rig.NameB} or far from both"
+                        : $"{rig.NameC} sides with {(side == "A" ? rig.NameA : rig.NameB)} → {odd}'s + and − readings differ";
+                    rig.Note("Asymmetry referee", text);
+                    referee += $"; asymmetry: {text}";
+                }
+
+                var magSide = Sides(errA - errC, errB - errC, 2);
+                if (Math.Abs(abPpm) > 2)
+                    referee += $"; magnitude: {rig.NameC} {Ppm(errC)}"
+                        + (magSide is null ? "" : $", closer to {(magSide == "A" ? rig.NameA : rig.NameB)}");
+            }
 
             var agree = Math.Abs(abPpm) <= 2 * tolMeterPpm;
-            var verdict = $"{(agree ? "✓ meters agree" : "⚠ meters disagree")} within {Ppm(abPpm)}; 522 reads {Ppm(errA)} by {rig.NameA}";
+            var verdict = $"{(agree ? "✓ meters agree" : "⚠ meters disagree")} within {Ppm(abPpm)}; 522 reads {Ppm(errA)} by {rig.NameA}{referee}";
             rig.Note("Reversal verdict", verdict);
             return verdict;
         }
@@ -701,6 +860,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             }
             var ra = Residuals(p => p.A);
             var rb = Residuals(p => p.B);
+            var rc = rig.HasC ? Residuals(p => p.C) : null;
 
             // A digit is "the 522's" when both meters see the same deviation and it's bigger than
             // the meters' linearity (2 ppm of range max for the 2001) plus noise.
@@ -723,7 +883,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
                     : shared ? $" · both meters → 522 digit ({where}), within spec ±{N(specPpm, "0")}"
                     : oneMeter ? " ⚠ one meter only → that meter" : " ✓";
                 rig.Result($"{label} ({rig.Format(value)})", ra[i], "ppm of range",
-                    $"{rig.NameA} {Ppm(ra[i])} · {rig.NameB} {Ppm(rb[i])}{tag}");
+                    $"{rig.NameA} {Ppm(ra[i])} · {rig.NameB} {Ppm(rb[i])}{(rc is null ? "" : $" · {rig.NameC} {Ppm(rc[i])}")}{tag}");
                 if (outOfSpec)
                     flagged.Add($"{label}{(Template.IsCurrent ? "" : $" ({pot})")}");
                 else if (shared)
@@ -788,17 +948,19 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
                     var plus = await rig.MeasureAsync(At(r, value), $"+{rig.Format(value)} on {r.Label()}{again}", progress, meterRange);
                     var minus = await rig.MeasureAsync(At(r, -value), $"−{rig.Format(value)} on {r.Label()}{again}", progress, meterRange);
                     return new Point(value, (plus.A - minus.A) / 2, (plus.B - minus.B) / 2,
-                        Math.Max(plus.SdA, minus.SdA), Math.Max(plus.SdB, minus.SdB), Math.Min(plus.Count, minus.Count));
+                        Math.Max(plus.SdA, minus.SdA), Math.Max(plus.SdB, minus.SdB), Math.Min(plus.Count, minus.Count),
+                        (plus.C - minus.C) / 2, Math.Max(plus.SdC, minus.SdC));
                 }
                 var l1 = await Magnitude(low, "");
                 var h = await Magnitude(high, "");
                 var l2 = await Magnitude(low, " again");
                 var da = (h.A - (l1.A + l2.A) / 2) / rig.MeterVolts(value) * 1e6;
                 var db = (h.B - (l1.B + l2.B) / 2) / rig.MeterVolts(value) * 1e6;
+                var dc = (h.C - (l1.C + l2.C) / 2) / rig.MeterVolts(value) * 1e6;
                 var tol = (SourceTolerance(low, value) + SourceTolerance(high, value)) / value * 1e6;
                 var agree = Math.Abs(da - db) <= 3 + 3e6 * Math.Max(h.SeA, h.SeB) / Math.Abs(rig.MeterVolts(value));
                 rig.Result($"{high.Label()} vs {low.Label()} at {rig.Format(value)}", da, "ppm",
-                    $"{rig.NameA} {Ppm(da)} · {rig.NameB} {Ppm(db)} {Mark(da, tol)} (spec ±{N(tol, "0")} ppm) · meters {(agree ? "agree" : "differ")}");
+                    $"{rig.NameA} {Ppm(da)} · {rig.NameB} {Ppm(db)}{(rig.HasC ? $" · {rig.NameC} {Ppm(dc)}" : "")} {Mark(da, tol)} (spec ±{N(tol, "0")} ppm) · meters {(agree ? "agree" : "differ")}");
                 worst = Math.Max(worst, Math.Abs(da) / tol);
                 lines.Add($"{high.Label()}/{low.Label()} {Ppm(da)}");
             }
@@ -888,8 +1050,22 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
                 var tolMeter = MeterTolerance(MeterRange(mv), mv, rig.Allowance) / Math.Abs(mv) * 1e6;
                 var tolSource = SourceTolerance(range, value) / value * 1e6 + rig.ShuntPpm;
                 var tol = tolMeter + tolSource;
+                var third = "";
+                if (rig.HasC)
+                {
+                    var errC = (rig.AsValue(p.C) - value) / value * 1e6;
+                    var fsC = rig.RangeC(MeterRange(mv), mv);
+                    var tolC = rig.ToleranceC(fsC, mv) / Math.Abs(mv) * 1e6 + tolSource;
+                    var side = Math.Abs(errB - errA) > 2 * Math.Max(2, rig.ResolutionC(p) / Math.Abs(mv) * 1e6)
+                        ? Sides(errA - errC, errB - errC, Math.Max(2, rig.ResolutionC(p) / Math.Abs(mv) * 1e6))
+                        : null;
+                    third = $" · {rig.NameC} {Ppm(errC)} {Mark(errC, tolC)}"
+                        + (side is null ? "" : $" → sides with {(side == "A" ? rig.NameA : rig.NameB)}");
+                    if (side is not null)
+                        lines.Add($"{rig.Format(value)}: {rig.NameC} sides with {(side == "A" ? rig.NameA : rig.NameB)}");
+                }
                 rig.Result($"{rig.Format(value)} on {range.Label()}", errA, "ppm",
-                    $"{rig.NameA} {Ppm(errA)} {Mark(errA, tol)} · {rig.NameB} {Ppm(errB)} {Mark(errB, tol)} · Δ {Ppm(errB - errA)} {Mark(errB - errA, 2 * tolMeter)} (±{N(tol, "0")} ppm)");
+                    $"{rig.NameA} {Ppm(errA)} {Mark(errA, tol)} · {rig.NameB} {Ppm(errB)} {Mark(errB, tol)} · Δ {Ppm(errB - errA)} {Mark(errB - errA, 2 * tolMeter)} (±{N(tol, "0")} ppm){third}");
                 worstA = Math.Max(worstA, Math.Abs(errA) / tol);
                 lines.Add($"{rig.Format(value)} {Ppm(errA)}");
             }
@@ -947,7 +1123,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             var duration = TimeSpan.FromHours(ctx.Settings.Number("hours"));
 
             await rig.Source.SetAsync(At(range, value));
-            await rig.SetMeterRangesAsync(MeterRange(rig.MeterVolts(value)), MeterRange(rig.MeterVolts(value)));
+            await rig.SetMeterRangesAsync(MeterRange(rig.MeterVolts(value)), MeterRange(rig.MeterVolts(value)), rig.MeterVolts(value));
             ctx.SetStatus($"{rig.Format(value)}: settling {rig.Settle.TotalSeconds:0} s", 0);
             await Task.Delay(rig.Settle, ctx.Cancellation);
 
@@ -955,14 +1131,17 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             var t = new List<double>();
             var a = new List<double>();
             var b = new List<double>();
+            var c = new List<double>();
             while (ctx.Elapsed - start < duration)
             {
                 var s = await ctx.NextSampleAsync();
-                if (s[AChannel] is { } va && s[BChannel] is { } vb)
+                if (s[AChannel] is { } va && s[BChannel] is { } vb && (!rig.HasC || s[CChannel] is not null))
                 {
                     t.Add((s.Elapsed - start).TotalHours);
                     a.Add(va);
                     b.Add(vb);
+                    if (rig.HasC)
+                        c.Add(s[CChannel]!.Value);
                 }
                 ctx.SetStatus($"{rig.Format(value)}: {Fmt.Duration(ctx.Elapsed - start)} of {Fmt.Duration(duration)}",
                     (ctx.Elapsed - start) / duration);
@@ -987,6 +1166,11 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             rig.Result($"Drift · {rig.NameA}", driftA, "ppm/h", $"{Ppm(driftA)}/h (peak-to-peak {N(Span(a), "0.0")} ppm)");
             rig.Result($"Drift · {rig.NameB}", driftB, "ppm/h", $"{Ppm(driftB)}/h (peak-to-peak {N(Span(b), "0.0")} ppm)");
             rig.Result($"Drift · {rig.NameB}/{rig.NameA}", driftRatio, "ppm/h", $"{Ppm(driftRatio)}/h");
+            if (rig.HasC)
+            {
+                var driftC = Slope(c) / mv * 1e6;
+                rig.Result($"Drift · {rig.NameC}", driftC, "ppm/h", $"{Ppm(driftC)}/h (peak-to-peak {N(Span(c), "0.0")} ppm)");
+            }
             var shared = Math.Abs(driftRatio) < 0.5 * Math.Max(Math.Abs(driftA), Math.Abs(driftB));
             var verdict = $"522 {(shared ? "drift (both meters)" : "and meters disagree on drift")}: {rig.NameA} {Ppm(driftA)}/h, {rig.NameB} {Ppm(driftB)}/h";
             rig.Note("Stability verdict", verdict);

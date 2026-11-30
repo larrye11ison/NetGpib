@@ -58,6 +58,12 @@ public abstract class ProgrammeTemplate
     // stopped, failed). Must not assume the phase that was running got to clean up.
     public virtual Task SafeStateAsync(Func<string, IInstrumentDriver?> role) => Task.CompletedTask;
 
+    // Adjusts the copy of the programme a run uses, before it is checked: e.g. measuring an
+    // optional role's instrument in every phase when one is assigned.
+    public virtual void PrepareForRun(ProgrammeDefinition snapshot)
+    {
+    }
+
     // Short extra text next to a setting's input, e.g. "0.4 C" next to a charge current.
     public virtual string? Hint(ParameterDefinition setting, ArgumentValues values, ArgumentValues programmeSettings) => null;
 
@@ -96,8 +102,16 @@ public sealed class RoleDefinition
     // Interface (or class) the instrument's driver must implement, e.g. IPowerSupply.
     public required Type Capability { get; init; }
 
+    // Narrower than Capability when only some drivers of it will do (the drivers the template
+    // knows how to set up).
+    public IReadOnlyList<Type>? AnyOf { get; init; }
+
+    // May be left without an instrument; the template then does without it.
+    public bool Optional { get; init; }
+
     public bool Accepts(InstrumentDefinition? definition) =>
-        definition is not null && Capability.IsAssignableFrom(definition.DriverType);
+        definition is not null && Capability.IsAssignableFrom(definition.DriverType)
+        && (AnyOf is null || AnyOf.Any(t => t.IsAssignableFrom(definition.DriverType)));
 }
 
 public sealed class ChannelDefinition
@@ -144,6 +158,9 @@ public interface IPhaseContext
     CancellationToken Cancellation { get; }
 
     T Role<T>(string key) where T : class;
+
+    // An optional role's instrument, or null when none is assigned.
+    T? OptionalRole<T>(string key) where T : class;
 
     // Waits until the next reading is due, then reads every channel of the phase, records the
     // values (graph and run database) and returns them. Transient read failures are retried here.

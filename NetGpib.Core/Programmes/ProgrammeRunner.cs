@@ -101,6 +101,7 @@ public sealed class ProgrammeRunner
     public async Task<ProgrammeRun> StartAsync(ProgrammeDefinition definition)
     {
         var snapshot = definition.Clone();
+        ProgrammeTemplates.Find(snapshot.TemplateKey)?.PrepareForRun(snapshot);
         lock (_gate)
         {
             if (_active is not null || _starting)
@@ -388,6 +389,8 @@ public sealed class ProgrammeRunner
 
         public T Role<T>(string key) where T : class =>
             _role(key) as T ?? throw new InvalidOperationException($"No suitable instrument for the '{key}' role.");
+
+        public T? OptionalRole<T>(string key) where T : class => _role(key) as T;
 
         public async Task<Sample> NextSampleAsync()
         {

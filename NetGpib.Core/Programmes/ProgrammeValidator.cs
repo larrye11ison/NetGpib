@@ -55,7 +55,10 @@ public static class ProgrammeValidator
         {
             var instrument = p.Roles.GetValueOrDefault(role.Key);
             if (instrument is null)
-                problems.Add($"{role.Label}: choose an instrument.");
+            {
+                if (!role.Optional)
+                    problems.Add($"{role.Label}: choose an instrument.");
+            }
             else if (!role.Accepts(instrument.Definition))
                 problems.Add($"{role.Label}: {instrument.ShortLabel} can't do this.");
         }

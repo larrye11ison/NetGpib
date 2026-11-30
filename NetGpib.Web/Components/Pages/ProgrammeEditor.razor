@@ -120,7 +120,7 @@ else if (_programme is not null && _template is not null)
                 <label class="field" title="@r.Help">
                     <span class="field-label">@r.Label</span>
                     <select value="@(current?.Address.ToString() ?? "")" @onchange="e => SetRole(r.Key, e.Value as string)">
-                        <option value="">Choose…</option>
+                        <option value="">@(r.Optional ? "None" : "Choose…")</option>
                         @foreach (var i in _instruments.Where(i => r.Accepts(i.Definition)))
                         {
                             <option value="@i.Address">@InstrumentLabel(i)</option>
