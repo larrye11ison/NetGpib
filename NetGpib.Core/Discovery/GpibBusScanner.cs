@@ -79,6 +79,21 @@ public sealed class GpibBusScanner
             };
         }
 
+        // Assigned to an instrument with its own identity query (the 522's "ID?"): ask that, and
+        // never *IDN?, which it takes as a bad setting.
+        if (savedDefinition is { SupportsIdn: true, UsesStandardIdn: false })
+        {
+            var own = await TryIdentifyAsync(pad, savedDefinition).ConfigureAwait(false);
+            return new DiscoveredInstrument
+            {
+                Address = pad,
+                Status = own is not null ? InstrumentStatus.Identified : InstrumentStatus.Assumed,
+                DefinitionKey = savedKey,
+                DisplayName = savedDefinition.DisplayName,
+                RawIdn = own,
+            };
+        }
+
         string? idn = null;
         try
         {
@@ -123,6 +138,27 @@ public sealed class GpibBusScanner
             }
         }
 
+        // Not a *IDN? instrument we know: try the ones with an identity query of their own.
+        // Only for addresses not already assigned to something (a saved non-IDN meter, like
+        // the Keithley 199, can be thrown by commands it doesn't know).
+        if (savedKey is null)
+        {
+            foreach (var def in InstrumentRegistry.Definitions.Where(d => d.SupportsIdn && !d.UsesStandardIdn))
+            {
+                if (await TryIdentifyAsync(pad, def).ConfigureAwait(false) is not { } own)
+                    continue;
+                await _assignments.SetAssignmentAsync(pad, def.Key).ConfigureAwait(false);
+                return new DiscoveredInstrument
+                {
+                    Address = pad,
+                    Status = InstrumentStatus.Identified,
+                    DefinitionKey = def.Key,
+                    DisplayName = def.DisplayName,
+                    RawIdn = own,
+                };
+            }
+        }
+
         if (savedKey is not null)
         {
             return new DiscoveredInstrument
@@ -141,6 +177,32 @@ public sealed class GpibBusScanner
             Status = InstrumentStatus.Unassigned,
             RawIdn = idn,
         };
+    }
+
+    // Asks with the definition's own identity query; its answer if it matches, else null.
+    private async Task<string?> TryIdentifyAsync(int pad, InstrumentDefinition def)
+    {
+        try
+        {
+            var answer = await _transport.QueryAsync(pad, def.IdQuery, GpibTimeout.T1s).ConfigureAwait(false);
+            if (def.IdnMatch?.Invoke(answer) != true)
+                return null;
+            if (def.AfterProbeQuery is { } after)
+            {
+                try
+                {
+                    await _transport.QueryAsync(pad, after, GpibTimeout.T1s).ConfigureAwait(false);
+                }
+                catch (GpibException)
+                {
+                }
+            }
+            return answer.Trim();
+        }
+        catch (GpibException)
+        {
+            return null;
+        }
     }
 
     public Task AssignAsync(int pad, string definitionKey) =>

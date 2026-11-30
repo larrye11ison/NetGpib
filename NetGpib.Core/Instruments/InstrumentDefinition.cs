@@ -9,6 +9,16 @@ public sealed class InstrumentDefinition
     public required string DisplayName { get; init; }
     public required bool SupportsIdn { get; init; }
     public Func<string, bool>? IdnMatch { get; init; }
+
+    // What it answers with its identity (checked with IdnMatch). Instruments that only know
+    // something other than *IDN? are asked this instead, and never sent *IDN? once assigned.
+    public string IdQuery { get; init; } = "*IDN?";
+
+    // Sent (and its answer ignored) after identifying it with IdQuery, to clear any error a
+    // probe of the bus left behind (e.g. the "*IDN?" a first scan sends everything).
+    public string? AfterProbeQuery { get; init; }
+
+    public bool UsesStandardIdn => SupportsIdn && IdQuery == "*IDN?";
     public required Func<GpibTransport, int, IInstrumentDriver> CreateDriver { get; init; }
 
     // The driver's class, so a programme can tell what an instrument can do (e.g. "is it a

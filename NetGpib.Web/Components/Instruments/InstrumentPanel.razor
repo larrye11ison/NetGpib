@@ -115,6 +115,9 @@
                     case Agilent66332A psu:
                         <Agilent66332aControls Driver="psu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;
+                    case Edc522 edc:
+                        <Edc522Controls Driver="edc" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        break;
                     default:
                         <div class="advanced-body">@BusTools</div>
                         break;

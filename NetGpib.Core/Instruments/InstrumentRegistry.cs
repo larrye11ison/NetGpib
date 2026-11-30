@@ -76,11 +76,24 @@ public static class InstrumentRegistry
             DriverType = typeof(Keithley2002),
             Catalog = InstrumentCatalogs.ForKeithley2002,
         },
+        new InstrumentDefinition
+        {
+            Key = "edc-522",
+            DisplayName = "Krohn-Hite 522 DC Voltage Standard",
+            SupportsIdn = true,
+            IdQuery = Edc522.IdQuery,
+            AfterProbeQuery = "?",
+            IdnMatch = Edc522.MatchesIdn,
+            CreateDriver = (transport, pad) => new Edc522(transport, pad),
+            DriverType = typeof(Edc522),
+            Catalog = InstrumentCatalogs.ForEdc522,
+        },
     };
 
     public static InstrumentDefinition? FindByKey(string key) =>
         Definitions.FirstOrDefault(d => d.Key == key);
 
+    // A *IDN? answer's instrument.
     public static InstrumentDefinition? MatchIdn(string idn) =>
-        Definitions.FirstOrDefault(d => d.SupportsIdn && d.IdnMatch?.Invoke(idn) == true);
+        Definitions.FirstOrDefault(d => d.UsesStandardIdn && d.IdnMatch?.Invoke(idn) == true);
 }

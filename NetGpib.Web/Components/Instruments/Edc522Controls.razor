@@ -1,0 +1,191 @@
+@inherits InstrumentControlsBase
+@using System.Globalization
+
+@*
+  The 522 is a source with no measurements: the display shows what it's set to (read back
+  with "B", the last setting it was sent) and the status line what it reports ("?"). Function,
+  range and value are applied together; Output switches the crowbar (output shorted to zero)
+  without losing the setting.
+*@
+
+<div class="instrument-layout">
+    <div class="display-col">
+        <Readout Value="@DisplayValue" Unit="@DisplayUnit" Mode="@DisplayMode" Live="@(_setting is not null)"
+                 ShowRate="false" Fault="@(_status?.IsFault == true)" Placeholder="--.-----" />
+        <p class="edc-status @(_status?.IsFault == true ? "is-fault" : "")">@StatusText</p>
+        <button type="button" class="btn" disabled="@Busy" @onclick="RefreshAsync"
+                title="Ask the 522 what it's set to and whether anything is wrong">Read back</button>
+    </div>
+
+    <div class="controls-col">
+        <div class="control-row">
+            <span class="control-label" title="Off shorts the output to zero (crowbar), keeping the setting">Output</span>
+            <button type="button" class="output-toggle @(Operating ? "is-on" : "")" disabled="@(Busy || _setting is null)"
+                    @onclick="ToggleOutputAsync" aria-pressed="@(Operating ? "true" : "false")">
+                <span class="output-led"></span>
+                @(Operating ? "ON" : "CROWBAR")
+            </button>
+        </div>
+
+        <form class="edc-form" @onsubmit="ApplyAsync">
+            <div class="control-row">
+                <span class="control-label">Function</span>
+                <Segmented TValue="bool" Options="Functions" Label="@(c => c ? "Current" : "Voltage")"
+                           Selected="c => c == _current" OnSelect="SelectFunction" Disabled="Busy" AriaLabel="Function" />
+            </div>
+            <div class="control-row">
+                <span class="control-label" title="Auto: the smallest range that holds the value">Range</span>
+                <Segmented TValue="Edc522Range?" Options="RangeOptions" Label="RangeLabel"
+                           Selected="r => r == _range" OnSelect="r => _range = r" Disabled="Busy" AriaLabel="Range" />
+            </div>
+            <div class="control-row">
+                <label class="field">
+                    <span class="field-label">@(_current ? "Current" : "Voltage")</span>
+                    <span class="input-unit">
+                        <input type="text" inputmode="decimal" @bind="_valueInput" @bind:event="oninput" />
+                        <span>@InputUnit</span>
+                    </span>
+                </label>
+                <button type="submit" class="btn btn-primary" disabled="@Busy">Apply</button>
+            </div>
+            <p class="hint">@RangeHint</p>
+        </form>
+
+        @if (CommandError is not null)
+        {
+            <p class="inline-error">@CommandError</p>
+        }
+    </div>
+</div>
+
+<details class="advanced">
+    <summary>More settings</summary>
+    <div class="advanced-body">
+        @BusTools
+    </div>
+</details>
+
+@code {
+    [Parameter, EditorRequired] public Edc522 Driver { get; set; } = default!;
+
+    private static readonly bool[] Functions = [false, true];
+
+    private Edc522Setting? _setting;
+    private Edc522Status? _status;
+    private bool _current;
+    private Edc522Range? _range;
+    private string? _valueInput;
+    private long _tick;
+
+    private bool Operating => _setting is { Crowbar: false };
+
+    // Volts, or milliamps for current.
+    private string InputUnit => _current ? "mA" : "V";
+    private double InputScale => _current ? 1e3 : 1;
+
+    private IReadOnlyList<Edc522Range?> RangeOptions =>
+        [null, .. Edc522Ranges.All.Where(r => r.IsCurrent() == _current).Select(r => (Edc522Range?)r)];
+
+    private static string RangeLabel(Edc522Range? r) => r switch
+    {
+        null => "Auto",
+        Edc522Range.Volts1000 => "1000 V*",
+        { } x => x.Label(),
+    };
+
+    private string RangeHint => _range switch
+    {
+        null => _current ? "Auto: 10 mA range up to ±11.1111 mA, then 100 mA up to ±111.111 mA."
+                         : "Auto: 100 mV range up to ±111.111 mV, 10 V up to ±11.1111 V, then 100 V up to ±111.111 V.",
+        Edc522Range.Volts1000 => "* Only with the optional 1000 V module installed.",
+        { } r => $"Up to ±{r.Format(r.FullScale())}, in steps of {r.Format(r.Step())}.",
+    };
+
+    private string? DisplayValue => _setting is { } s ? s.Range.Format(s.Crowbar ? 0 : s.Value).Split(' ')[0] : null;
+    private string? DisplayUnit => _setting is { } s ? s.Range.Display().Unit : null;
+
+    private string DisplayMode => _setting switch
+    {
+        null => "NOT SET",
+        { Crowbar: true } s => $"CROWBAR · {s.Range.Label()} RNG · SET {s.Range.Format(s.Value)}",
+        { } s => $"{(s.Range.IsCurrent() ? "CURRENT" : "VOLTAGE")} · {s.Range.Label()} RNG",
+    };
+
+    private string StatusText => _status switch
+    {
+        null => "",
+        { IsFault: true } st => st.Overload
+            ? $"{st} - the 522 has crowbarred its output; fix the cause, then Apply again."
+            : st.ToString(),
+        { NotProgrammed: true } => "Not set since it was switched on (or put in Remote).",
+        _ => "Nothing wrong.",
+    };
+
+    protected override Task OnInitializedAsync() => RefreshAsync();
+
+    private Task RefreshAsync() => RunCommandAsync(async () =>
+    {
+        var (setting, status) = await Driver.GetStateAsync();
+        Show(setting, status);
+        if (setting is not null)
+        {
+            _current = setting.Range.IsCurrent();
+            _range = setting.Range;
+            _valueInput = (setting.Value * InputScale).ToString("0.#########", CultureInfo.InvariantCulture);
+        }
+    });
+
+    private void SelectFunction(bool current)
+    {
+        if (current == _current)
+            return;
+        _current = current;
+        _range = null;
+        _valueInput = null;
+    }
+
+    private Task ApplyAsync()
+    {
+        if (!TryParse(_valueInput, out var entered))
+        {
+            CommandError = $"Enter a {(_current ? "current" : "voltage")} in {InputUnit}.";
+            return Task.CompletedTask;
+        }
+        var value = entered / InputScale;
+        return RunCommandAsync(async () =>
+        {
+            var range = _range ?? Edc522Ranges.Fitting(value, _current)
+                ?? throw new InvalidOperationException($"{entered} {InputUnit} is beyond every range of the 522.");
+            await SetAsync(new Edc522Setting(range, value, Crowbar: false));
+        });
+    }
+
+    private Task ToggleOutputAsync() => _setting is { } s
+        ? RunCommandAsync(() => SetAsync(s with { Crowbar = !s.Crowbar }))
+        : Task.CompletedTask;
+
+    // Sends it, then reads back what the 522 now has (so an overload's crowbar shows).
+    private async Task SetAsync(Edc522Setting setting)
+    {
+        try
+        {
+            await Driver.SetAsync(setting);
+        }
+        finally
+        {
+            var (now, status) = await Driver.GetStateAsync();
+            Show(now, status);
+        }
+    }
+
+    private void Show(Edc522Setting? setting, Edc522Status status)
+    {
+        _setting = setting;
+        _status = status;
+        Live.Publish(setting is null ? "not set" : setting.Crowbar ? "crowbar" : setting.Range.Format(setting.Value), ++_tick, status.IsFault);
+    }
+
+    private static bool TryParse(string? text, out double value) =>
+        double.TryParse(text?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+        || double.TryParse(text?.Trim(), NumberStyles.Float, CultureInfo.CurrentCulture, out value);
+}

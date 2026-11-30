@@ -900,3 +900,11 @@ input[type=text].num-input { width: 5.5rem; }
 .graph-check { display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer; white-space: nowrap; }
 .graph-glitches { display: flex; flex-wrap: wrap; gap: 0.25rem 0.9rem; }
 .graph-glitches .glitch { font-variant-numeric: tabular-nums; border-bottom: 1px dotted currentColor; cursor: help; }
+
+/* ---------- Voltage standard (EDC 522) ---------- */
+
+.edc-status { margin: 0.4rem 0; font-size: 0.85rem; color: var(--muted, inherit); }
+.edc-status.is-fault { color: var(--danger); font-weight: 600; }
+.edc-form { display: flex; flex-direction: column; gap: 0.6rem; }
+.edc-form .control-row { align-items: end; flex-wrap: wrap; }
+.edc-form .hint { margin: 0; }
