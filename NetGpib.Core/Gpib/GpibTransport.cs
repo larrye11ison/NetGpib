@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 
 namespace NetGpib.Core.Gpib;
 
@@ -36,6 +37,20 @@ public sealed class GpibTransport : IDisposable
     private volatile string _holder = "";
     private long _heldSince;
 
+    // The OS thread currently inside a native call for whoever has the bus (0: none). If the
+    // adapter drops off USB mid-call, the linux-gpib driver can crash and the kernel kills that
+    // thread: the bus lock is then never released and the driver stays broken until the Pi is
+    // rebooted. Seeing that thread gone is how that's recognised (AdapterLost).
+    private volatile int _nativeTid;
+    private volatile string? _adapterLost;
+
+    // Set (for good) when the adapter's driver has crashed; the reason, for the page.
+    public string? AdapterLost => _adapterLost;
+    public event Action? AdapterLostChanged;
+
+    public const string AdapterLostMessage =
+        "The GPIB adapter was lost: it dropped off USB and its driver crashed. Reboot the Pi to get it back.";
+
     private readonly object _initLock = new();
     private readonly string _boardName;
     private int _boardDescriptor = -1;
@@ -60,6 +75,7 @@ public sealed class GpibTransport : IDisposable
             ThrowIfDisposed();
             return await Task.Run(() =>
             {
+                using var _ = InNative();
                 var status = NativeGpib.ibln(_boardDescriptor, pad, 0, out short found);
                 if ((status & (int)IbSta.Err) != 0)
                     throw new GpibException($"ibln failed for pad {pad}", NativeGpib.ThreadIberr());
@@ -141,10 +157,17 @@ public sealed class GpibTransport : IDisposable
             var visited = new List<IServiceRequestHandler>(_handlers.Count);
             // Not a plain Wait(): if the bus is stuck, keep checking for shutdown.
             if (!_lock.Wait(TimeSpan.FromSeconds(1)))
+            {
+                if (_adapterLost is null)
+                    CheckHolder();
+                if (_adapterLost is not null)
+                    break;
                 continue;
+            }
             NoteHolder("the reader for pushed readings");
             try
             {
+                using var _ = InNative();
                 if (_disposed)
                     break;
                 foreach (var (pad, handler) in _handlers)
@@ -262,6 +285,7 @@ public sealed class GpibTransport : IDisposable
             handler = notifyHandler ? _handlers.GetValueOrDefault(pad) : null;
             return await Task.Run(() =>
             {
+                using var _ = InNative();
                 var ud = GetOrOpenDevice(pad);
                 var session = new GpibSession(ud, pad);
                 if (handler is not null)
@@ -295,15 +319,70 @@ public sealed class GpibTransport : IDisposable
 
     private async Task AcquireAsync(string purpose)
     {
-        if (!await _lock.WaitAsync(BusWaitLimit).ConfigureAwait(false))
+        // Wait in slices, checking that whoever has the bus is still alive.
+        var until = Environment.TickCount64 + (long)BusWaitLimit.TotalMilliseconds;
+        while (true)
         {
-            var heldFor = TimeSpan.FromMilliseconds(Environment.TickCount64 - Interlocked.Read(ref _heldSince));
-            throw new GpibBusUnavailableException(
-                $"The GPIB bus has been in use by {_holder} for {heldFor.TotalSeconds:0} s, so {purpose} was given up. "
-                + "If this keeps happening, restart the app (or the Pi): the GPIB adapter or its driver may have stopped responding.");
+            if (_adapterLost is not null)
+                throw new GpibBusUnavailableException(AdapterLostMessage);
+            if (await _lock.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false))
+                break;
+            CheckHolder();
+            if (_adapterLost is null && Environment.TickCount64 >= until)
+            {
+                var heldFor = TimeSpan.FromMilliseconds(Environment.TickCount64 - Interlocked.Read(ref _heldSince));
+                throw new GpibBusUnavailableException(
+                    $"The GPIB bus has been in use by {_holder} for {heldFor.TotalSeconds:0} s, so {purpose} was given up. "
+                    + "If this keeps happening, restart the app (or the Pi): the GPIB adapter or its driver may have stopped responding.");
+            }
+        }
+        if (_adapterLost is not null)
+        {
+            _lock.Release();
+            throw new GpibBusUnavailableException(AdapterLostMessage);
         }
         NoteHolder(purpose);
     }
+
+    // Marks this thread as inside a native call while it has the bus.
+    private NativeCall InNative()
+    {
+        _nativeTid = CurrentOsThreadId();
+        return new NativeCall(this);
+    }
+
+    private readonly struct NativeCall(GpibTransport transport) : IDisposable
+    {
+        public void Dispose() => transport._nativeTid = 0;
+    }
+
+    // The bus is taken and the thread that was using it no longer exists: the driver crashed
+    // under it (see _nativeTid).
+    private void CheckHolder()
+    {
+        var tid = _nativeTid;
+        if (tid == 0 || _adapterLost is not null || !OperatingSystem.IsLinux())
+            return;
+        if (Directory.Exists($"/proc/self/task/{tid}"))
+            return;
+        if (tid != _nativeTid) // finished meanwhile
+            return;
+        _adapterLost = AdapterLostMessage;
+        Console.Error.WriteLine($"GPIB: {AdapterLostMessage} (the thread using the bus, {tid}, is gone; it was {_holder})");
+        try { AdapterLostChanged?.Invoke(); }
+        catch (Exception ex) { Console.Error.WriteLine($"GPIB: adapter-lost subscriber failed: {ex.Message}"); }
+    }
+
+    private static int CurrentOsThreadId()
+    {
+        if (!OperatingSystem.IsLinux())
+            return 0;
+        try { return gettid(); }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { return 0; }
+    }
+
+    [DllImport("libc", EntryPoint = "gettid")]
+    private static extern int gettid();
 
     private void NoteHolder(string purpose)
     {

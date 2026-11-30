@@ -1,0 +1,18 @@
+@using NetGpib.Core.Gpib
+@inject GpibTransport Transport
+@implements IDisposable
+
+@* Shown on every page once the GPIB adapter's driver has crashed (GpibTransport.AdapterLost):
+   nothing on the bus works again until the Pi is rebooted. *@
+@if (Transport.AdapterLost is { } message)
+{
+    <div class="banner banner-error adapter-lost" role="alert">@message</div>
+}
+
+@code {
+    protected override void OnInitialized() => Transport.AdapterLostChanged += OnLost;
+
+    private void OnLost() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Transport.AdapterLostChanged -= OnLost;
+}
