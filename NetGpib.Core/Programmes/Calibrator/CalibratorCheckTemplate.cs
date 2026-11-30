@@ -342,7 +342,10 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
     {
         var a = Math.Abs(aMinusC);
         var b = Math.Abs(bMinusC);
-        if (Math.Abs(a - b) <= resolution)
+        // Only a clear call: C nearer one than the noise, and within half the A-B gap of it
+        // (C well away from both, e.g. its own calibration error, says nothing about A vs B).
+        var gap = Math.Abs(aMinusC - bMinusC);
+        if (Math.Abs(a - b) <= resolution || Math.Min(a, b) > gap / 2)
             return null;
         return a < b ? "A" : "B";
     }
@@ -1038,6 +1041,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             var points = Points(rig.Source.Model).Where(p => rig.Allowed(p.Range, p.Value)).ToList();
             var worstA = 0.0;
             var lines = new List<string>();
+            var sided = new List<string>();
             for (var i = 0; i < points.Count; i++)
             {
                 var (range, value) = points[i];
@@ -1062,7 +1066,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
                     third = $" · {rig.NameC} {Ppm(errC)} {Mark(errC, tolC)}"
                         + (side is null ? "" : $" → sides with {(side == "A" ? rig.NameA : rig.NameB)}");
                     if (side is not null)
-                        lines.Add($"{rig.Format(value)}: {rig.NameC} sides with {(side == "A" ? rig.NameA : rig.NameB)}");
+                        sided.Add($"{rig.Format(value)} with {(side == "A" ? rig.NameA : rig.NameB)}");
                 }
                 rig.Result($"{rig.Format(value)} on {range.Label()}", errA, "ppm",
                     $"{rig.NameA} {Ppm(errA)} {Mark(errA, tol)} · {rig.NameB} {Ppm(errB)} {Mark(errB, tol)} · Δ {Ppm(errB - errA)} {Mark(errB - errA, 2 * tolMeter)} (±{N(tol, "0")} ppm){third}");
@@ -1071,7 +1075,8 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             }
             if (points.Count == 0)
                 return "Not run: no point within the highest voltage.";
-            var verdict = $"{(worstA <= 1 ? "✓" : "⚠")} by {rig.NameA}: {string.Join(", ", lines)}";
+            var verdict = $"{(worstA <= 1 ? "✓" : "⚠")} by {rig.NameA}: {string.Join(", ", lines)}"
+                + (sided.Count > 0 ? $"; {rig.NameC} sides: {string.Join(", ", sided)}" : "");
             rig.Note("Decades verdict", verdict);
             return verdict;
         }
