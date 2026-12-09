@@ -31,7 +31,7 @@ Instruments are defined in code (`NetGpib.Core/Instruments/InstrumentRegistry.cs
 ## Requirements
 
 - .NET 10
-- [linux-gpib](https://linux-gpib.sourceforge.io/) with `libgpib.so` installed and the adapter configured as `gpib0` in `/etc/gpib.conf`. The setup this is used with is an Agilent 82357B on a Raspberry Pi 5.
+- [linux-gpib](https://linux-gpib.sourceforge.io/) with `libgpib.so` installed and the adapter configured as `gpib0` in `/etc/gpib.conf`. All testing thus far used an Agilent 82357B on a Raspberry Pi 5.
 
 The app also starts without GPIB hardware (for example on a development PC); it only reports bus errors once something tries to use the bus.
 
