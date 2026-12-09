@@ -1,0 +1,2 @@
+# Store text with LF line endings in the repository; Git detects binary files itself.
+* text=auto
