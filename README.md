@@ -7,6 +7,22 @@ A browser-based bench controller for GPIB test equipment. It runs on a Raspberry
 - **Graph:** readings from any instrument, kept on disk, with CSV and Excel export.
 - **Programmes:** automated tests (battery charge/discharge, voltage standard checks) that run on the server and keep going with the browser closed.
 
+![Bench with an Agilent 66332A and a Keithley 2420 streaming readings](docs/images/bench.png)
+
+## Screenshots
+
+**Graph.** Tick instruments to plot their readings and pick a time window. Drag across the plot to zoom in, and download the readings as CSV or Excel.
+
+![Graph of the 66332A's voltage and current while its setpoint is stepped](docs/images/graph.png)
+
+**Programmes.** Start a new test from a template, or edit, duplicate and rerun a saved one.
+
+![Programmes page with the test templates and saved programmes](docs/images/programmes.png)
+
+**Programme runs.** Each run records every phase with its own results and chart. Runs can be downloaded as Excel or as a SQLite database.
+
+![Discharge phase of a completed battery test](docs/images/battery-run.png)
+
 ## Supported instruments
 
 | Instrument | Kind |
