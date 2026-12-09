@@ -245,6 +245,8 @@ public sealed class InstrumentStream : IServiceRequestHandler
         }
 
         var mode = _protocol.Mode;
+        if (mode != StreamMode.Off)
+            _protocol.Tick(session);
         var expecting = mode == StreamMode.Continuous || (mode == StreamMode.Triggered && _triggerPending);
         if (!expecting || DateTimeOffset.Now - _expectingSince < _protocol.Patience)
             return;

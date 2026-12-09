@@ -67,6 +67,113 @@ public static class InstrumentCatalogs
 
     private static Agilent66332A Psu(IInstrumentDriver d) => (Agilent66332A)d;
 
+    // ---------------------------------------------------------------- Keithley 2420
+
+    private static IReadOnlyList<ParameterChoice> SmuRangeChoices(SmuSource source) =>
+    [
+        new("auto", "Auto"),
+        .. Keithley2420.Ranges(source).Select(r => new ParameterChoice(r.FullScale.ToString("R", CultureInfo.InvariantCulture), r.Label)),
+    ];
+
+    private static double? SmuRangeArg(ArgumentValues a) => a["range"] == "auto" ? null : a.Number("range");
+
+    public static InstrumentCatalog ForKeithley2420 { get; } = new(
+    [
+        new InstrumentCommand
+        {
+            Key = "output",
+            Label = "Output on/off",
+            Parameters = [Toggle("on", "Output on")],
+            Execute = (d, a, _) => Smu(d).SetOutputEnabledAsync(a.Toggle("on")),
+        },
+        new InstrumentCommand
+        {
+            Key = "source-voltage",
+            Label = "Source voltage",
+            Help = "Voltage source with a current limit (compliance). Up to 3.15 A at 21 V, 1.05 A at 63 V. Negative current is sunk.",
+            Parameters =
+            [
+                Number("volts", "Voltage", "V", -Keithley2420.MaxVolts, Keithley2420.MaxVolts, "0"),
+                Number("limit", "Current limit", "A", Keithley2420.MinCurrentLimit, Keithley2420.MaxAmps, "0.1"),
+                Choice("range", "Source range", _ => SmuRangeChoices(SmuSource.Voltage), "auto"),
+            ],
+            Execute = (d, a, _) => Smu(d).SetSourceAsync(SmuSource.Voltage, a.Number("volts"), a.Number("limit"), SmuRangeArg(a)),
+        },
+        new InstrumentCommand
+        {
+            Key = "source-current",
+            Label = "Source current",
+            Help = "Current source with a voltage limit (compliance). Negative current is sunk.",
+            Parameters =
+            [
+                Number("amps", "Current", "A", -Keithley2420.MaxAmps, Keithley2420.MaxAmps, "0"),
+                Number("limit", "Voltage limit", "V", Keithley2420.MinVoltageLimit, Keithley2420.MaxVolts, "5"),
+                Choice("range", "Source range", _ => SmuRangeChoices(SmuSource.Current), "auto"),
+            ],
+            Execute = (d, a, _) => Smu(d).SetSourceAsync(SmuSource.Current, a.Number("amps"), a.Number("limit"), SmuRangeArg(a)),
+        },
+        new InstrumentCommand
+        {
+            Key = "nplc",
+            Label = "Integration time",
+            Help = "Power-line cycles per reading: longer is quieter but slower.",
+            Parameters =
+            [
+                Choice("nplc", "NPLC", _ => Keithley2420.Nplcs
+                    .Select(n => new ParameterChoice(n.ToString("R", CultureInfo.InvariantCulture), n.ToString("0.##", CultureInfo.InvariantCulture)))
+                    .ToList(), "1"),
+            ],
+            Execute = (d, a, _) => Smu(d).SetNplcAsync(a.Number("nplc")),
+        },
+        new InstrumentCommand
+        {
+            Key = "sense",
+            Label = "Remote sense",
+            Help = "4-wire: voltage is measured (and regulated) at the sense leads, not the output terminals.",
+            Parameters = [Toggle("on", "4-wire")],
+            Execute = (d, a, _) => Smu(d).SetRemoteSenseAsync(a.Toggle("on")),
+        },
+        new InstrumentCommand
+        {
+            Key = "off-state",
+            Label = "Output-off state",
+            Help = "High impedance opens the output relay. Normal stays connected at 0 V with a small current limit; Zero at 0 V with the full limit (sinks from a battery).",
+            Parameters =
+            [
+                Choice("state", "When off", _ => ParameterChoice.FromEnum<SmuOutputOffState>(SmuOffStateLabel),
+                    nameof(SmuOutputOffState.HighImpedance)),
+            ],
+            Execute = (d, a, _) => Smu(d).SetOutputOffStateAsync(a.Enum<SmuOutputOffState>("state")),
+        },
+    ],
+    [
+        new InstrumentMeasurement
+        {
+            Key = "voltage",
+            Label = "Voltage",
+            Unit = "V",
+            Read = async d => (await Smu(d).MeasureAsync()).Voltage,
+        },
+        new InstrumentMeasurement
+        {
+            Key = "current",
+            Label = "Current",
+            Unit = "A",
+            Read = async d => (await Smu(d).MeasureAsync()).Current,
+        },
+    ]);
+
+    private static Keithley2420 Smu(IInstrumentDriver d) => (Keithley2420)d;
+
+    public static string SmuOffStateLabel(SmuOutputOffState s) => s switch
+    {
+        SmuOutputOffState.HighImpedance => "High impedance",
+        SmuOutputOffState.Normal => "Normal",
+        SmuOutputOffState.Zero => "Zero",
+        SmuOutputOffState.Guard => "Guard",
+        _ => s.ToString(),
+    };
+
     // ---------------------------------------------------------------- Krohn-Hite / EDC 522
 
     private const string AutoRange = "Auto";
@@ -492,13 +599,75 @@ public static class InstrumentCatalogs
     public static string Agilent34401aNplcLabel(double nplc) =>
         $"{nplc.ToString("0.##", CultureInfo.InvariantCulture)} ({Agilent34401A.DigitPositions(nplc) - 1}½)";
 
-    // ---------------------------------------------------------------- Keithley 2001 / 2002
+    // ---------------------------------------------------------------- Keithley 2001 / 2002 / 2700
 
-    public static InstrumentCatalog ForKeithley2001 { get; } = KeithleyDmm(maxDigits: 8);
+    // What the catalog needs to know about a model (the same facts its driver reports).
+    private sealed record KeithleyModel(
+        int MaxDigits,
+        Func<KeithleyDmmFunction, IReadOnlyList<MeterRange>> Ranges,
+        IReadOnlyList<double> Nplcs,
+        bool AdvancedFilterSwitch,
+        double MaxNoiseWindow,
+        string DefaultNoiseWindow,
+        IReadOnlyList<double> Bandwidths,
+        bool Scanner);
 
-    public static InstrumentCatalog ForKeithley2002 { get; } = KeithleyDmm(maxDigits: 9);
+    private static readonly KeithleyModel Keithley2001Model = new(8, KeithleyDmmRanges.For, KeithleyDmm.DefaultNplcs,
+        AdvancedFilterSwitch: true, KeithleyFilter.MaxNoiseWindow, "5", [], Scanner: false);
 
-    private static InstrumentCatalog KeithleyDmm(int maxDigits) => new(
+    public static InstrumentCatalog ForKeithley2001 { get; } = KeithleyCatalog(Keithley2001Model);
+
+    public static InstrumentCatalog ForKeithley2002 { get; } = KeithleyCatalog(Keithley2001Model with { MaxDigits = 9 });
+
+    public static InstrumentCatalog ForKeithley2700 { get; } = KeithleyCatalog(new KeithleyModel(7, Keithley2700Ranges.For,
+        Keithley2700.Nplcs, AdvancedFilterSwitch: false, Keithley2700.NoiseWindowMax, "10", Keithley2700.Bandwidths, Scanner: true));
+
+    private static InstrumentCatalog KeithleyCatalog(KeithleyModel model) => new(
+    [
+        .. KeithleyDmmCommands(model),
+        .. model.Bandwidths.Count == 0 ? [] : new[]
+        {
+            new InstrumentCommand
+            {
+                Key = "bandwidth",
+                Label = "AC bandwidth",
+                Help = "For AC volts or amps (whichever the meter is on): the lowest signal frequency measured accurately. Lower is slower.",
+                Parameters =
+                [
+                    Choice("hz", "Bandwidth", _ => model.Bandwidths
+                        .Select(b => new ParameterChoice(b.ToString("R", CultureInfo.InvariantCulture), $"{b:0} Hz"))
+                        .ToList(), "30"),
+                ],
+                Execute = async (d, a, _) =>
+                {
+                    var k = (KeithleyDmm)d;
+                    await k.SetBandwidthAsync(await KeithleyCurrentFunction(k), a.Number("hz"));
+                },
+            },
+        },
+        .. !model.Scanner ? [] : new[]
+        {
+            new InstrumentCommand
+            {
+                Key = "channel",
+                Label = "Close channel",
+                Help = "Closes one card channel (slot × 100 + number, e.g. 101) and opens the others; the meter switches to that channel's function. The INPUTS switch must be on REAR.",
+                Parameters = [Number("channel", "Channel", "", Keithley2700.MinChannel, Keithley2700.MaxChannel, "101")],
+                Execute = (d, a, _) => ((Keithley2700)d).CloseChannelAsync((int)Math.Round(a.Number("channel"))),
+            },
+            new InstrumentCommand
+            {
+                Key = "open-all",
+                Label = "Open all channels",
+                Execute = (d, _, _) => ((Keithley2700)d).OpenAllChannelsAsync(),
+            },
+        },
+    ],
+    [
+        new InstrumentMeasurement { Key = "reading", Label = "Reading", Read = ReadMeter },
+    ]);
+
+    private static IEnumerable<InstrumentCommand> KeithleyDmmCommands(KeithleyModel model) =>
     [
         new InstrumentCommand
         {
@@ -511,13 +680,13 @@ public static class InstrumentCatalogs
                 Choice("range", "Range", a =>
                 [
                     new("auto", "Auto"),
-                    .. KeithleyDmmRanges.For(a.Enum<KeithleyDmmFunction>("function"))
+                    .. model.Ranges(a.Enum<KeithleyDmmFunction>("function"))
                         .Select(r => new ParameterChoice(r.FullScale.ToString("R", CultureInfo.InvariantCulture), r.Label)),
                 ], "auto"),
             ],
             Execute = async (d, a, _) =>
             {
-                var k = (KeithleyScpiDmm)d;
+                var k = (KeithleyDmm)d;
                 var function = a.Enum<KeithleyDmmFunction>("function");
                 await k.SetFunctionAsync(function);
                 if (a["range"] == "auto")
@@ -533,13 +702,13 @@ public static class InstrumentCatalogs
             Help = "For the function selected on the meter.",
             Parameters =
             [
-                Choice("digits", "Digits", _ => Enumerable.Range(KeithleyScpiDmm.MinDigits, maxDigits - KeithleyScpiDmm.MinDigits + 1)
+                Choice("digits", "Digits", _ => Enumerable.Range(KeithleyDmm.MinDigits, model.MaxDigits - KeithleyDmm.MinDigits + 1)
                     .Select(n => new ParameterChoice(n.ToString(CultureInfo.InvariantCulture), KeithleyDigitsLabel(n)))
-                    .ToList(), (maxDigits - 1).ToString(CultureInfo.InvariantCulture)),
+                    .ToList(), (model.MaxDigits - 1).ToString(CultureInfo.InvariantCulture)),
             ],
             Execute = async (d, a, _) =>
             {
-                var k = (KeithleyScpiDmm)d;
+                var k = (KeithleyDmm)d;
                 await k.SetDigitsAsync(await KeithleyCurrentFunction(k), a.Integer("digits"));
             },
         },
@@ -550,13 +719,13 @@ public static class InstrumentCatalogs
             Help = "Power-line cycles per reading, for the function selected on the meter: longer is quieter but slower.",
             Parameters =
             [
-                Choice("nplc", "NPLC", _ => KeithleyScpiDmm.NplcChoices
+                Choice("nplc", "NPLC", _ => model.Nplcs
                     .Select(n => new ParameterChoice(n.ToString("R", CultureInfo.InvariantCulture), n.ToString("0.##", CultureInfo.InvariantCulture)))
                     .ToList(), "1"),
             ],
             Execute = async (d, a, _) =>
             {
-                var k = (KeithleyScpiDmm)d;
+                var k = (KeithleyDmm)d;
                 await k.SetNplcAsync(await KeithleyCurrentFunction(k), a.Number("nplc"));
             },
         },
@@ -571,17 +740,18 @@ public static class InstrumentCatalogs
                 Choice("type", "Type", _ => ParameterChoice.FromEnum<KeithleyFilterType>(t => t.ToString()),
                     nameof(KeithleyFilterType.Moving)),
                 Number("count", "Count", "", KeithleyFilter.MinCount, KeithleyFilter.MaxCount, "10"),
-                Toggle("advanced", "Advanced"),
-                Number("window", "Noise window", "%", 0, KeithleyFilter.MaxNoiseWindow, "5"),
+                .. model.AdvancedFilterSwitch ? [Toggle("advanced", "Advanced")] : Array.Empty<ParameterDefinition>(),
+                Number("window", "Noise window", "%", 0, model.MaxNoiseWindow, model.DefaultNoiseWindow),
             ],
             Execute = async (d, a, _) =>
             {
-                var k = (KeithleyScpiDmm)d;
+                var k = (KeithleyDmm)d;
                 var function = await KeithleyCurrentFunction(k);
                 await k.SetFilterTypeAsync(function, a.Enum<KeithleyFilterType>("type"));
                 await k.SetFilterCountAsync(function, (int)Math.Round(a.Number("count")));
                 await k.SetNoiseWindowAsync(function, a.Number("window"));
-                await k.SetAdvancedFilterAsync(function, a.Toggle("advanced"));
+                if (k.HasAdvancedFilterSwitch)
+                    await k.SetAdvancedFilterAsync(function, a.Toggle("advanced"));
                 await k.SetFilterAsync(function, a.Toggle("on"));
             },
         },
@@ -590,14 +760,11 @@ public static class InstrumentCatalogs
             Key = "autozero",
             Label = "Autozero",
             Parameters = [Toggle("on", "Autozero on", "true")],
-            Execute = (d, a, _) => ((KeithleyScpiDmm)d).SetAutozeroAsync(a.Toggle("on")),
+            Execute = (d, a, _) => ((KeithleyDmm)d).SetAutozeroAsync(a.Toggle("on")),
         },
-    ],
-    [
-        new InstrumentMeasurement { Key = "reading", Label = "Reading", Read = ReadMeter },
-    ]);
+    ];
 
-    private static async Task<KeithleyDmmFunction> KeithleyCurrentFunction(KeithleyScpiDmm k) =>
+    private static async Task<KeithleyDmmFunction> KeithleyCurrentFunction(KeithleyDmm k) =>
         (await k.GetStateAsync())?.Function
         ?? throw new InvalidOperationException("The meter is on a function this app doesn't cover; pick one with \"Function and range\" first.");
 

@@ -3,14 +3,14 @@ using NetGpib.Core.Instruments.Errors;
 
 namespace NetGpib.Core.Instruments;
 
-public abstract class InstrumentDriverBase : IInstrumentDriver
+public abstract class InstrumentDriver : IInstrumentDriver
 {
     private bool _errorReportingInitialized;
 
     protected GpibTransport Transport { get; }
     public int Address { get; }
 
-    protected InstrumentDriverBase(GpibTransport transport, int address)
+    protected InstrumentDriver(GpibTransport transport, int address)
     {
         Transport = transport;
         Address = address;

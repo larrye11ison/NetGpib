@@ -3,7 +3,7 @@ using NetGpib.Core.Instruments.Streaming;
 
 namespace NetGpib.Web.Components.Instruments;
 
-public abstract class MeterControlsBase : InstrumentControlsBase
+public abstract class MeterControls : InstrumentControls
 {
     protected string? Reading;
     protected bool Overload;

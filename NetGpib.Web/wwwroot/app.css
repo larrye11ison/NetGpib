@@ -909,6 +909,13 @@ input[type=text].num-input { width: 5.5rem; }
 .edc-form .control-row { align-items: end; flex-wrap: wrap; }
 .edc-form .hint { margin: 0; }
 
+/* ---------- Source-measure unit (Keithley 2420) ---------- */
+
+.smu-form { display: flex; flex-direction: column; gap: 0.6rem; }
+.smu-form .hint { margin: 0; }
+.smu-settings { display: flex; flex-direction: column; gap: 0.8rem; margin-bottom: 1rem; }
+.smu-settings .hint { margin: 0; }
+
 /* Two-state output selector: both states always shown, the present one lit. */
 .output-choice {
     display: inline-flex;

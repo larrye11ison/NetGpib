@@ -93,4 +93,10 @@ public abstract class StreamProtocol
 
     // The instrument has gone quiet (or was reset): set it up again from scratch.
     public virtual void Rearm(GpibSession session) => Apply(session, Mode);
+
+    // Every dispatcher pass while streaming (several times a second), for a protocol that
+    // waits before asking again (the 2420 re-checks its output once a second while it's off).
+    public virtual void Tick(GpibSession session)
+    {
+    }
 }

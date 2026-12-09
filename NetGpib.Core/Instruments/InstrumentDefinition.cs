@@ -26,4 +26,7 @@ public sealed class InstrumentDefinition
 
     // "Agilent 66332A DC Power Supply" -> "Agilent 66332A": brand and model.
     public string ShortName => string.Join(' ', DisplayName.Split(' ').Take(2));
+
+    // "Keithley 2001 Multimeter" -> "2001": the model alone, for naming it in results.
+    public string Model => DisplayName.Split(' ').ElementAtOrDefault(1) ?? DisplayName;
 }

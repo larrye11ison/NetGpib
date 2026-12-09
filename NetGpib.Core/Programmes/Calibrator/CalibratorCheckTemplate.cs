@@ -4,8 +4,9 @@ using NetGpib.Core.Instruments.Catalog;
 
 namespace NetGpib.Core.Programmes.Calibrator;
 
-// Checks a Krohn-Hite / EDC 522 calibrator with two Keithley 2001/2002 meters, when none of
-// the three is fully trusted. Most phases are ratios or differences on one setup, so the
+// Checks a Krohn-Hite / EDC 522 calibrator with two multimeters (and optionally a third as
+// referee), when none of them is fully trusted. Any IMultimeter will do: each picks its own
+// ranges for each point and is judged against its own published spec. Most phases are ratios or differences on one setup, so the
 // absolute accuracy of every instrument cancels and only consistency is left:
 //   - Zero / polarity reversal: (V+ - V-)/2 cancels the meters' offsets and thermal EMFs;
 //     (V+ + V-)/2 is the 522's +/- asymmetry (its zero trims).
@@ -17,15 +18,16 @@ namespace NetGpib.Core.Programmes.Calibrator;
 //   - Meter crossover: the 522 held, each meter read on two adjacent ranges: which meter's
 //     range scaling is off, the 522 cancelling.
 //   - Decades: the absolute check - the meters against the setting and each other, judged
-//     against the 522's spec plus the meters' (Keithley 2001 2-year) spec.
+//     against the 522's spec plus each meter's own.
 //   - Stability: drift seen by both meters is the 522's; by one, that meter's.
 //
 // Two flavours, run separately because the wiring differs: Voltage (meters straight across the
 // output) and Current (a known resistor across the output, the meters reading the voltage
 // across it; current = V / R).
 //
-// The phases set the meters up themselves (DC volts, a fixed range per point, integration
-// time and filter from the run length), since fixed ranges are what make the comparisons work.
+// The phases set the meters up themselves (DC volts, a fixed range per point, and as quiet as
+// the run length allows - each meter decides how), since fixed ranges are what make the
+// comparisons work.
 public sealed class CalibratorCheckTemplate : ProgrammeTemplate
 {
     public enum Flavour { Voltage, Current }
@@ -69,9 +71,9 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
     public override string DisplayName => IsCurrent ? "522 current check" : "522 voltage check";
 
     public override string Description => IsCurrent
-        ? "Checks a Krohn-Hite 522's current ranges with two Keithley meters reading across a known resistor. "
+        ? "Checks a Krohn-Hite 522's current ranges with two multimeters reading across a known resistor. "
           + "Range overlap checks the 522 alone; absolute points depend on the resistor's value."
-        : "Checks a Krohn-Hite 522's voltage ranges against two Keithley meters: zero, polarity, linearity, "
+        : "Checks a Krohn-Hite 522's voltage ranges against two multimeters: zero, polarity, linearity, "
           + "range scaling, meter consistency, absolute points and drift. It finds inconsistencies; absolute "
           + "accuracy rests on the meters' calibration.";
 
@@ -84,15 +86,15 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         Key = "length", Label = "Run length", Kind = ParameterKind.Choice, Default = Standard, AskAtStart = true,
         Choices = _ =>
         [
-            new(Quick, "Quick (~15 min): 5 s settle, 5 readings, NPLC 1"),
-            new(Standard, "Standard (~1 h): 15 s settle, 15 readings, NPLC 10"),
-            new(Long, "Long (several hours): 60 s settle, 40 readings, NPLC 10 + filter, drift"),
+            new(Quick, "Quick (~15 min): 5 s settle, 5 readings, short integration (e.g. NPLC 1)"),
+            new(Standard, "Standard (~1 h): 15 s settle, 15 readings, long integration (e.g. NPLC 10)"),
+            new(Long, "Long (several hours): 60 s settle, 40 readings, quietest the meters can do, drift"),
         ],
-        Help = "Sets each phase's settling time and readings (those on auto), the meters' integration time, and which phases run.",
+        Help = "Sets each phase's settling time and readings (those on auto), how quietly the meters read, and which phases run.",
     };
 
     private static readonly ParameterDefinition MeterAllowance = Number("meterAllowance", "Meter allowance", "ppm", "20", min: 0,
-        help: "Added to the meters' 2-year spec (Keithley 2001 figures) for time since calibration.");
+        help: "Added to each meter's published DC volts spec for time since its calibration.");
 
     private static readonly IReadOnlyList<ParameterDefinition> VoltageSettings =
     [
@@ -119,22 +121,24 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         new RoleDefinition { Key = SourceRole, Label = "Calibrator", Capability = typeof(Edc522), Help = "The 522 under test." },
         new RoleDefinition
         {
-            Key = MeterARole, Label = "Meter A (reference)", Capability = typeof(KeithleyScpiDmm),
-            Help = "The meter you trust most (the calibrated one). Its range, NPLC and filter are set by the programme.",
+            Key = MeterARole, Label = "Meter A (reference)", Capability = typeof(IMultimeter),
+            Help = "The meter you trust most (the calibrated one). Its range and integration are set by the programme.",
         },
         new RoleDefinition
         {
-            Key = MeterBRole, Label = "Meter B", Capability = typeof(KeithleyScpiDmm),
-            Help = "The second opinion. Its range, NPLC and filter are set by the programme.",
+            Key = MeterBRole, Label = "Meter B", Capability = typeof(IMultimeter),
+            Help = "The second opinion. Its range and integration are set by the programme.",
         },
         new RoleDefinition
         {
-            Key = MeterCRole, Label = "Meter C (referee, optional)", Capability = typeof(IMultimeter),
-            AnyOf = [typeof(Agilent34401A), typeof(KeithleyScpiDmm)], Optional = true,
-            Help = "A third meter (e.g. a 34401A) to settle where A and B disagree: which one's ± readings or 100 V "
-                + "range is off. Measured in every phase when chosen; its range and NPLC are set by the programme.",
+            Key = MeterCRole, Label = "Meter C (referee, optional)", Capability = typeof(IMultimeter), Optional = true,
+            Help = "A third meter to settle where A and B disagree: which one's ± readings or range is off. Measured in "
+                + "every phase when chosen; its range and integration are set by the programme.",
         },
     ];
+
+    // Which meters a new programme starts with: the most precise first.
+    private static readonly string[] MeterPreference = ["keithley-2002", "keithley-2001", "keithley-2700", "agilent-34401a"];
 
     public override IReadOnlyList<ChannelDefinition> Channels => IsCurrent ? CurrentChannels : VoltageChannels;
 
@@ -161,10 +165,11 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
     public override ProgrammeDefinition CreateDefault(IReadOnlyList<InstrumentRef> available)
     {
         var source = available.FirstOrDefault(i => Roles[0].Accepts(i.Definition));
-        var meters = available.Where(i => Roles[1].Accepts(i.Definition)).ToList();
-        var meterA = meters.FirstOrDefault(m => m.DefinitionKey == "keithley-2001") ?? meters.FirstOrDefault();
-        var meterB = meters.FirstOrDefault(m => m.DefinitionKey == "keithley-2002" && m != meterA)
-            ?? meters.FirstOrDefault(m => m != meterA);
+        var meters = available.Where(i => Roles[1].Accepts(i.Definition))
+            .OrderBy(m => Array.IndexOf(MeterPreference, m.DefinitionKey) is var i and >= 0 ? i : MeterPreference.Length)
+            .ToList();
+        var meterA = meters.FirstOrDefault();
+        var meterB = meters.FirstOrDefault(m => m != meterA);
 
         var definition = new ProgrammeDefinition
         {
@@ -223,12 +228,8 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         if (role(SourceRole) is Edc522 source)
             await source.SetAsync(new Edc522Setting(Edc522Range.Volts10, 0, Crowbar: false));
         foreach (var key in new[] { MeterARole, MeterBRole, MeterCRole })
-        {
-            if (role(key) is KeithleyScpiDmm meter)
-                await meter.SetAutoRangeAsync(KeithleyDmmFunction.DcVoltage);
-            else if (role(key) is Agilent34401A hp)
-                await hp.SetAutoRangeAsync(Agilent34401aFunction.DcVoltage);
-        }
+            if (role(key) is IMultimeter meter)
+                await meter.SetAutoRangeAsync(Volts);
     }
 
     // ------------------------------------------------------------------ length profiles
@@ -276,29 +277,8 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         ? 50e-6 * Math.Abs(value) + 200e-9
         : 20e-6 * Math.Abs(value) + 5e-6 * Nominal(r) + 2e-6;
 
-    // Keithley 2001 DC volts, 2-year spec (ppm of reading + ppm of range), by range full scale.
-    private static (double Reading, double Range) MeterSpec(double fullScale) => fullScale switch
-    {
-        <= 0.25 => (50, 6),
-        <= 2.5 => (32, 2),
-        <= 25 => (32, 4),
-        <= 250 => (52, 3),
-        _ => (55, 6),
-    };
-
-    internal static double MeterTolerance(double fullScale, double volts, double allowancePpm)
-    {
-        var (reading, range) = MeterSpec(fullScale);
-        return ((reading + allowancePpm) * Math.Abs(volts) + range * fullScale) / 1e6;
-    }
-
-    // The smallest DC volts range that holds this voltage (the Keithleys read 5 % over range).
-    internal static double MeterRange(double volts) =>
-        KeithleyDmmRanges.For(KeithleyDmmFunction.DcVoltage).Select(r => r.FullScale)
-            .First(fs => Math.Abs(volts) <= fs * 1.04 || fs >= 1000);
-
-    internal static string RangeLabel(double fullScale) =>
-        KeithleyDmmRanges.Match(KeithleyDmmFunction.DcVoltage, fullScale)?.Label ?? N(fullScale) + " V";
+    // The meters only ever read DC volts (across the resistor for Current).
+    private const MultimeterFunction Volts = MultimeterFunction.DcVoltage;
 
     // ------------------------------------------------------------------ the bench (per phase)
 
@@ -313,15 +293,32 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         public double SeC => Count > 1 ? SdC / Math.Sqrt(Count) : double.NaN;
     }
 
-    // HP 34401A DC volts, 1-year spec (ppm of reading + ppm of range), by range full scale.
-    private static (double Reading, double Range) Hp34401aSpec(double fullScale) => fullScale switch
+    // One meter as the phases use it: DC volts, on a range chosen per point.
+    internal sealed class Meter(IMultimeter driver, string name, MeasurementCare care, double allowancePpm)
     {
-        <= 0.15 => (50, 35),
-        <= 1.5 => (40, 7),
-        <= 15 => (35, 5),
-        <= 150 => (45, 6),
-        _ => (45, 10),
-    };
+        public IMultimeter Driver { get; } = driver;
+        public string Name { get; } = name;
+
+        // The smallest range that holds this voltage.
+        public double RangeFor(double volts) => Driver.RangeFor(Volts, volts);
+
+        public double Lowest => Driver.Ranges(Volts)[0].FullScale;
+
+        public double? Above(double fullScale) => Driver.RangeAbove(Volts, fullScale);
+
+        public string Label(double fullScale) => Driver.RangeLabel(Volts, fullScale);
+
+        // Its spec at this voltage on this range (V), with the allowance for time since
+        // calibration unless it cancels (range-to-range comparisons on one meter).
+        public double Tolerance(double fullScale, double volts, bool allowance = true) =>
+            Driver.DcVoltsAccuracy(fullScale).Tolerance(volts, fullScale, allowance ? allowancePpm : 0);
+
+        // Its spec on the range it reads this voltage on, in ppm of the voltage.
+        public double TolerancePpm(double volts) => Tolerance(RangeFor(volts), volts) / Math.Abs(volts) * 1e6;
+
+        // The smallest step it reads on this range.
+        public double Resolution(double fullScale) => Driver.Resolution(Volts, fullScale, care);
+    }
 
     // Which of two meters a third sides with, from their differences to it (same units):
     // "A", "B", or null when it can't tell (both close, or both far).
@@ -342,16 +339,13 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
     {
         private readonly IPhaseContext _ctx;
         private readonly CalibratorCheckTemplate _template;
-        private readonly Dictionary<IMultimeter, double> _meterRange = new();
+        private readonly Dictionary<Meter, double> _meterRange = new();
 
         public Rig(IPhaseContext ctx, CalibratorCheckTemplate template)
         {
             _ctx = ctx;
             _template = template;
             Source = ctx.Role<Edc522>(SourceRole);
-            MeterA = ctx.Role<KeithleyScpiDmm>(MeterARole);
-            MeterB = ctx.Role<KeithleyScpiDmm>(MeterBRole);
-            MeterC = ctx.OptionalRole<IMultimeter>(MeterCRole);
             Length = ctx.ProgrammeSettings["length"];
             Settle = TimeSpan.FromSeconds(ctx.Settings.Number("settle"));
             Readings = Math.Max(1, ctx.Settings.Integer("readings"));
@@ -359,14 +353,26 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             MaxVolts = template.IsCurrent ? 111 : ctx.ProgrammeSettings.Number("maxVolts");
             Shunt = template.IsCurrent ? ctx.ProgrammeSettings.Number("shunt") : 1;
             ShuntPpm = template.IsCurrent ? ctx.ProgrammeSettings.Number("shuntPpm") : 0;
+            Care = Length switch { Quick => MeasurementCare.Quick, Standard => MeasurementCare.Standard, _ => MeasurementCare.Best };
+
+            var a = ctx.Role<IMultimeter>(MeterARole);
+            var b = ctx.Role<IMultimeter>(MeterBRole);
+            var c = ctx.OptionalRole<IMultimeter>(MeterCRole);
+            IMultimeter[] drivers = c is null ? [a, b] : [a, b, c];
+            var names = MeterNames(drivers);
+            A = new Meter(a, names[0], Care, Allowance);
+            B = new Meter(b, names[1], Care, Allowance);
+            C = c is null ? null : new Meter(c, names[2], Care, Allowance);
         }
 
         public Edc522 Source { get; }
-        public KeithleyScpiDmm MeterA { get; }
-        public KeithleyScpiDmm MeterB { get; }
-        public IMultimeter? MeterC { get; }
-        public bool HasC => MeterC is not null;
+        public Meter A { get; }
+        public Meter B { get; }
+        public Meter? C { get; }
+        public bool HasC => C is not null;
+        public IEnumerable<Meter> Meters => C is null ? [A, B] : [A, B, C];
         public string Length { get; }
+        public MeasurementCare Care { get; }
         public TimeSpan Settle { get; }
         public int Readings { get; }
         public double Allowance { get; }
@@ -375,41 +381,26 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         public double ShuntPpm { get; }
         public bool IsCurrent => _template.IsCurrent;
         public string Unit => IsCurrent ? "A" : "V";
-        public string NameA => MeterName(MeterA, "A");
-        public string NameB => MeterName(MeterB, "B");
-        public string NameC => MeterC is null ? "C" : MeterName(MeterC, "C");
+        public string NameA => A.Name;
+        public string NameB => B.Name;
+        public string NameC => C?.Name ?? "C";
 
-        private static string MeterName(IMultimeter m, string fallback) => m switch
+        // Each meter by its model ("2001"), with its address too where two are the same model.
+        private static string[] MeterNames(IMultimeter[] meters)
         {
-            Keithley2002 => "2002",
-            Keithley2001 => "2001",
-            Agilent34401A => "34401A",
-            _ => fallback,
-        };
-
-        // The range meter C reads on when A and B are on fullScaleA (a Keithley range) for this
-        // voltage. A 34401A's ranges are decades (0.1 ... 1000 V, 20 % over): the one that holds
-        // both the voltage and about half of A's range, so C stays put whenever A does.
-        public double RangeC(double fullScaleA, double volts)
-        {
-            if (MeterC is not Agilent34401A)
-                return fullScaleA;
-            var need = Math.Max(Math.Abs(volts), fullScaleA / 2.1);
-            return Agilent34401aRanges.For(Agilent34401aFunction.DcVoltage).Select(r => r.FullScale)
-                .First(fs => need <= fs * 1.2 || fs >= 1000);
+            var models = meters.Select(m => InstrumentRegistry.FindByDriver(m)?.Model ?? "meter").ToArray();
+            return models.Select((model, i) => models.Count(m => m == model) > 1 ? $"{model} @{meters[i].Address}" : model).ToArray();
         }
 
-        // Meter C's spec at this voltage on this range (V).
-        public double ToleranceC(double fullScaleC, double volts)
-        {
-            if (MeterC is not Agilent34401A)
-                return MeterTolerance(fullScaleC, volts, Allowance);
-            var (reading, range) = Hp34401aSpec(fullScaleC);
-            return (reading * Math.Abs(volts) + range * fullScaleC) / 1e6;
-        }
+        // A meter's reading in a point.
+        public double Of(Point p, Meter m) => m == A ? p.A : m == B ? p.B : p.C;
 
-        // A difference of meter C's reading from A's or B's that is beyond its noise (V).
-        public double ResolutionC(Point p) => 3 * Math.Max(Math.Max(p.SeA, p.SeB), p.SeC) + 0.3e-6;
+        // The coarsest step any meter reads this voltage with (V).
+        public double Resolution(double volts) => Meters.Max(m => m.Resolution(m.RangeFor(volts)));
+
+        // A difference between meters' readings that is beyond their noise and resolution (V).
+        public double Discernible(Point p, double volts) =>
+            3 * Math.Max(Math.Max(p.SeA, p.SeB), HasC ? p.SeC : 0) + 0.3e-6 + Resolution(volts);
 
         // The voltage the meters see for a 522 value.
         public double MeterVolts(double value) => IsCurrent ? value * Shunt : value;
@@ -417,77 +408,28 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         // A meter reading as the 522's quantity (current through the resistor for Current).
         public double AsValue(double volts) => IsCurrent ? volts / Shunt : volts;
 
-        // DC volts, integration time and filter from the run length; autozero on.
+        // DC volts, as quiet as the run length asks for; each meter decides how.
         public async Task PrepareMetersAsync()
         {
-            var nplc = Length == Quick ? 1 : 10;
-            var filter = Length == Long;
-            var keithleys = new List<KeithleyScpiDmm> { MeterA, MeterB };
-            if (MeterC is KeithleyScpiDmm kc)
-                keithleys.Add(kc);
-            if (MeterC is Agilent34401A hp)
+            foreach (var m in Meters)
             {
-                // No digital filter; a longer integration (100 NPLC) on Long runs instead.
-                var hpNplc = Length == Long ? 100 : nplc;
-                await hp.SetFunctionAsync(Agilent34401aFunction.DcVoltage);
-                await hp.SetNplcAsync(Agilent34401aFunction.DcVoltage, hpNplc);
-                await hp.SetInputHighImpedanceAsync(true);
-                try
-                {
-                    await hp.SetAutozeroAsync(true);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    _ctx.Log($"34401A: autozero not changed ({ex.Message}).");
-                }
-                _ctx.Log($"Meter C (34401A): DC volts, NPLC {hpNplc}, autozero on, 10 GΩ input.");
+                var done = await m.Driver.PrepareForPrecisionAsync(Volts, Care);
+                _ctx.Log($"{m.Name}: DC volts, {done}; judged on its {m.Driver.DcVoltsAccuracy(m.Lowest).Period} spec.");
             }
-            foreach (var m in keithleys)
-            {
-                await m.SetFunctionAsync(KeithleyDmmFunction.DcVoltage);
-                // Seen refused with -221 "Settings conflict" on a later phase although it was
-                // accepted (and stays on) from the first; not worth failing the run over.
-                try
-                {
-                    await m.SetAutozeroAsync(true);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    _ctx.Log($"{MeterName(m, "meter")}: autozero not changed ({ex.Message}).");
-                }
-                await m.SetNplcAsync(KeithleyDmmFunction.DcVoltage, nplc);
-                if (filter)
-                {
-                    await m.SetFilterTypeAsync(KeithleyDmmFunction.DcVoltage, KeithleyFilterType.Repeating);
-                    await m.SetFilterCountAsync(KeithleyDmmFunction.DcVoltage, 10);
-                }
-                await m.SetFilterAsync(KeithleyDmmFunction.DcVoltage, filter);
-            }
-            _ctx.Log($"Meters: DC volts, NPLC {nplc}, autozero on, filter {(filter ? "repeating ×10" : "off")}.");
         }
 
-        // volts: what the meters are about to read, for choosing meter C's range.
-        public async Task SetMeterRangesAsync(double fullScaleA, double fullScaleB, double volts)
+        // Each meter on the range this picks for it.
+        public async Task SetMeterRangesAsync(Func<Meter, double> range)
         {
-            await SetRangeAsync(MeterA, fullScaleA);
-            await SetRangeAsync(MeterB, fullScaleB);
-            if (MeterC is not null)
-                await SetRangeAsync(MeterC, RangeC(fullScaleA, volts));
+            foreach (var m in Meters)
+                await SetRangeAsync(m, range(m));
         }
 
-        private async Task SetRangeAsync(IMultimeter meter, double fullScale)
+        private async Task SetRangeAsync(Meter meter, double fullScale)
         {
             if (_meterRange.TryGetValue(meter, out var current) && current == fullScale)
                 return;
-            switch (meter)
-            {
-                case KeithleyScpiDmm k:
-                    await k.SetRangeAsync(KeithleyDmmFunction.DcVoltage, fullScale);
-                    break;
-                case Agilent34401A hp:
-                    await hp.SetRangeAsync(Agilent34401aFunction.DcVoltage, fullScale);
-                    break;
-            }
+            await meter.Driver.SetRangeAsync(Volts, fullScale);
             _meterRange[meter] = fullScale;
         }
 
@@ -498,17 +440,16 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             return Math.Abs(MeterVolts(value)) <= MaxVolts + 1e-9 || IsCurrent;
         }
 
-        // Sets the 522 (and optionally the meters' range: by default the one that suits the
-        // value), settles, and averages the readings.
+        // Sets the 522 and each meter's range (by default the one that holds the value), settles,
+        // and averages the readings.
         public async Task<Point> MeasureAsync(Edc522Setting setting, string label, double? progress,
-            double? meterRange = null, double? meterRangeB = null)
+            Func<Meter, double>? range = null)
         {
             var volts = MeterVolts(setting.Crowbar ? 0 : setting.Value);
             if (!IsCurrent && Math.Abs(volts) >= 30)
                 _ctx.Log($"Warning: {Format(setting.Value)} on the output - hazardous voltage on the terminals.");
-            var rangeA = meterRange ?? MeterRange(volts);
             await Source.SetAsync(setting);
-            await SetMeterRangesAsync(rangeA, meterRangeB ?? rangeA, volts);
+            await SetMeterRangesAsync(range ?? (m => m.RangeFor(volts)));
 
             _ctx.SetStatus($"{label}: settling {Settle.TotalSeconds:0} s", progress);
             if (Settle > TimeSpan.Zero)
@@ -626,14 +567,14 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         protected static string Mark(double difference, double tolerance) => Math.Abs(difference) <= tolerance ? "✓" : "⚠";
     }
 
-    // ---- Zero: the 522 at +0 on each range, and crowbarred; the meters on 200 mV.
+    // ---- Zero: the 522 at +0 on each range, and crowbarred; the meters on their lowest range.
 
     private sealed class ZeroPhase(CalibratorCheckTemplate t) : CheckPhase(t)
     {
         public override string Key => "zero";
         public override string DisplayName => "Zero";
         public override string Description =>
-            "The 522 shorted (crowbar), then at zero on each range, read on the meters' 200 mV range. Crowbar shows the "
+            "The 522 shorted (crowbar), then at zero on each range, read on each meter's lowest range. Crowbar shows the "
             + "meters' own offset and thermal EMFs; each range's zero minus that is the 522's zero error, which both "
             + "meters should agree on (cal steps 2, 3, 3A).";
 
@@ -643,7 +584,9 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         {
             var ranges = rig.Source.Model.Ranges.Where(r => r.IsCurrent() == rig.IsCurrent && r != Edc522Range.Volts1000).ToList();
             var total = ranges.Count + 1;
-            var crowbar = await rig.MeasureAsync(At(Edc522Range.Volts10, 0, crowbar: true), "Crowbar", 0, meterRange: 0.2);
+            Func<Meter, double> lowest = m => m.Lowest;
+            var floor = rig.Meters.Max(m => m.Resolution(m.Lowest));
+            var crowbar = await rig.MeasureAsync(At(Edc522Range.Volts10, 0, crowbar: true), "Crowbar", 0, lowest);
             rig.Result($"Crowbar · {rig.NameA}", crowbar.A, "V", $"{Micro(crowbar.A)} (meter offset + thermal EMF)");
             rig.Result($"Crowbar · {rig.NameB}", crowbar.B, "V", $"{Micro(crowbar.B)} (meter offset + thermal EMF)");
             if (rig.HasC)
@@ -653,14 +596,14 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             var i = 1;
             foreach (var range in ranges)
             {
-                var p = await rig.MeasureAsync(At(range, 0), $"0 on {range.Label()}", (double)i++ / total, meterRange: 0.2);
+                var p = await rig.MeasureAsync(At(range, 0), $"0 on {range.Label()}", (double)i++ / total, lowest);
                 var za = p.A - crowbar.A;
                 var zb = p.B - crowbar.B;
                 // The zero of the 522 itself, in its own unit (current: through the resistor).
                 var zeroA = rig.AsValue(za);
                 var zeroB = rig.AsValue(zb);
                 var tol = SourceTolerance(range, 0);
-                var agree = Math.Abs(za - zb) <= 2e-6 + 3 * Math.Max(p.SeA, p.SeB);
+                var agree = Math.Abs(za - zb) <= 2e-6 + 3 * Math.Max(p.SeA, p.SeB) + floor;
                 rig.Result($"{range.Label()} zero · {rig.NameA}", zeroA, rig.Unit,
                     $"{Micro(zeroA, rig.Unit)} {Mark(zeroA, tol)} (spec ±{N(tol * 1e6, "0.##")} µ{rig.Unit})");
                 rig.Result($"{range.Label()} zero · {rig.NameB}", zeroB, rig.Unit,
@@ -724,15 +667,15 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             var errA = (magA - value) / value * 1e6;
             var errB = (magB - value) / value * 1e6;
             var meterVolts = rig.MeterVolts(value);
-            var fs = MeterRange(meterVolts);
-            var tolMeterPpm = MeterTolerance(fs, meterVolts, rig.Allowance) / Math.Abs(meterVolts) * 1e6;
+            var tolA = rig.A.TolerancePpm(meterVolts);
+            var tolB = rig.B.TolerancePpm(meterVolts);
             var tolSourcePpm = SourceTolerance(range, value) / value * 1e6 + rig.ShuntPpm;
             var abPpm = errB - errA;
 
-            rig.Result($"{rig.NameA} magnitude", errA, "ppm", $"{Ppm(errA)} vs setting {Mark(errA, tolSourcePpm + tolMeterPpm)}");
-            rig.Result($"{rig.NameB} magnitude", errB, "ppm", $"{Ppm(errB)} vs setting {Mark(errB, tolSourcePpm + tolMeterPpm)}");
+            rig.Result($"{rig.NameA} magnitude", errA, "ppm", $"{Ppm(errA)} vs setting {Mark(errA, tolSourcePpm + tolA)}");
+            rig.Result($"{rig.NameB} magnitude", errB, "ppm", $"{Ppm(errB)} vs setting {Mark(errB, tolSourcePpm + tolB)}");
             rig.Result($"{rig.NameB} − {rig.NameA}", abPpm, "ppm",
-                $"{Ppm(abPpm)} {Mark(abPpm, 2 * tolMeterPpm)} (offset-free; tolerance ±{N(2 * tolMeterPpm, "0")} ppm)");
+                $"{Ppm(abPpm)} {Mark(abPpm, tolA + tolB)} (offset-free; tolerance ±{N(tolA + tolB, "0")} ppm)");
             rig.Result($"Asymmetry · {rig.NameA}", rig.AsValue(Asym(p => p.A)), rig.Unit, Micro(rig.AsValue(Asym(p => p.A)), rig.Unit));
             rig.Result($"Asymmetry · {rig.NameB}", rig.AsValue(Asym(p => p.B)), rig.Unit, Micro(rig.AsValue(Asym(p => p.B)), rig.Unit));
 
@@ -740,7 +683,8 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             // differ, one meter's + and − gains differ (by twice the gap, relative).
             var asymGapPpm = (rig.AsValue(Asym(p => p.A)) - rig.AsValue(Asym(p => p.B))) / value * 1e6;
             var asymGapVolts = Math.Abs(Asym(p => p.A) - Asym(p => p.B));
-            if (Math.Abs(asymGapPpm) > 1 && asymGapVolts > 1e-6 + 3 * Math.Max(plus.Max(p => Math.Max(p.SeA, p.SeB)), minus.Max(p => Math.Max(p.SeA, p.SeB))))
+            if (Math.Abs(asymGapPpm) > 1 && asymGapVolts > 1e-6 + rig.Resolution(meterVolts)
+                + 3 * Math.Max(plus.Max(p => Math.Max(p.SeA, p.SeB)), minus.Max(p => Math.Max(p.SeA, p.SeB))))
                 rig.Result("Asymmetry gap", 2 * asymGapPpm, "ppm",
                     $"⚠ the meters disagree on the asymmetry: one meter's + and − readings differ by {Ppm(2 * asymGapPpm)}"
                     + (rig.HasC ? "" : " (a third meter, Meter C, can tell which)"));
@@ -750,15 +694,14 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             {
                 var magC = rig.AsValue(Mag(p => p.C));
                 var errC = (magC - value) / value * 1e6;
-                var fsC = rig.RangeC(fs, meterVolts);
-                var tolC = rig.ToleranceC(fsC, meterVolts) / Math.Abs(meterVolts) * 1e6;
+                var tolC = rig.C!.TolerancePpm(meterVolts);
                 rig.Result($"{rig.NameC} magnitude", errC, "ppm", $"{Ppm(errC)} vs setting {Mark(errC, tolSourcePpm + tolC)}");
                 var asymC = rig.AsValue(Asym(p => p.C));
                 rig.Result($"Asymmetry · {rig.NameC}", asymC, rig.Unit, Micro(asymC, rig.Unit));
 
                 // The 522's asymmetry is the same for all three: the meter whose figure stands
                 // apart from the other two is the one whose + and − readings differ.
-                var resolution = rig.AsValue(rig.ResolutionC(plus[0]) + 1e-6);
+                var resolution = rig.AsValue(rig.Discernible(plus[0], meterVolts) + 1e-6);
                 var asymA = rig.AsValue(Asym(p => p.A));
                 var asymB = rig.AsValue(Asym(p => p.B));
                 if (Math.Abs(asymA - asymB) > resolution)
@@ -778,7 +721,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
                         + (magSide is null ? "" : $", closer to {(magSide == "A" ? rig.NameA : rig.NameB)}");
             }
 
-            var agree = Math.Abs(abPpm) <= 2 * tolMeterPpm;
+            var agree = Math.Abs(abPpm) <= tolA + tolB;
             var verdict = $"{(agree ? "✓ meters agree" : "⚠ meters disagree")} within {Ppm(abPpm)}; 522 reads {Ppm(errA)} by {rig.NameA}{referee}";
             rig.Note("Reversal verdict", verdict);
             return verdict;
@@ -825,7 +768,9 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
                 return $"Not run: {range.Label()} is above the highest voltage, or this 522 has no such range.";
 
             var steps = Steps(rig.Length);
-            var meterRange = MeterRange(rig.MeterVolts(Nominal(range)));
+            // Every meter stays on the range that holds the 522 range's full scale.
+            var fullVolts = rig.MeterVolts(Nominal(range));
+            Func<Meter, double> meterRange = m => m.RangeFor(fullVolts);
             var points = new List<(string Label, string Pot, double Set, Point P)>();
             for (var i = 0; i < steps.Count; i++)
             {
@@ -853,14 +798,16 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             var rc = rig.HasC ? Residuals(p => p.C) : null;
 
             // A digit is "the 522's" when both meters see the same deviation and it's bigger than
-            // the meters' linearity (2 ppm of range max for the 2001) plus noise.
+            // a good meter's linearity (~2 ppm of range for a 2001) plus noise and resolution.
             var flagged = new List<string>();
             var noted = new List<string>();
+            var resolution = Math.Max(rig.A.Resolution(meterRange(rig.A)), rig.B.Resolution(meterRange(rig.B)))
+                / Math.Abs(fullVolts) * 1e6;
             for (var i = 0; i < points.Count; i++)
             {
                 var (label, pot, value, p) = points[i];
-                var noise = 3 * Math.Max(p.SeA, p.SeB) / Math.Abs(rig.MeterVolts(Nominal(range))) * 1e6;
-                var limit = 3 + noise;
+                var noise = 3 * Math.Max(p.SeA, p.SeB) / Math.Abs(fullVolts) * 1e6;
+                var limit = 3 + noise + resolution;
                 var shared = Math.Abs(ra[i]) > limit && Math.Abs(rb[i]) > limit && Math.Sign(ra[i]) == Math.Sign(rb[i])
                     && Math.Abs(ra[i] - rb[i]) <= limit;
                 var oneMeter = !shared && (Math.Abs(ra[i]) > limit || Math.Abs(rb[i]) > limit) && Math.Abs(ra[i] - rb[i]) > limit;
@@ -929,7 +876,8 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             {
                 var (low, high) = pairs[i];
                 var value = Nominal(low);
-                var meterRange = MeterRange(rig.MeterVolts(value));
+                var volts = rig.MeterVolts(value);
+                Func<Meter, double> meterRange = m => m.RangeFor(volts);
                 var progress = (double)i / pairs.Count;
                 // ± on each range: (V₊ − V₋)/2 drops each range's zero offset (on this 522 the
                 // 1 V range's +15 µV alone is 150 ppm of 0.1 V), leaving the scaling.
@@ -948,7 +896,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
                 var db = (h.B - (l1.B + l2.B) / 2) / rig.MeterVolts(value) * 1e6;
                 var dc = (h.C - (l1.C + l2.C) / 2) / rig.MeterVolts(value) * 1e6;
                 var tol = (SourceTolerance(low, value) + SourceTolerance(high, value)) / value * 1e6;
-                var agree = Math.Abs(da - db) <= 3 + 3e6 * Math.Max(h.SeA, h.SeB) / Math.Abs(rig.MeterVolts(value));
+                var agree = Math.Abs(da - db) <= 3 + 1e6 * (3 * Math.Max(h.SeA, h.SeB) + rig.Resolution(volts)) / Math.Abs(volts);
                 rig.Result($"{high.Label()} vs {low.Label()} at {rig.Format(value)}", da, "ppm",
                     $"{rig.NameA} {Ppm(da)} · {rig.NameB} {Ppm(db)}{(rig.HasC ? $" · {rig.NameC} {Ppm(dc)}" : "")} {Mark(da, tol)} (spec ±{N(tol, "0")} ppm) · meters {(agree ? "agree" : "differ")}");
                 worst = Math.Max(worst, Math.Abs(da) / tol);
@@ -969,8 +917,9 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
         public override string Key => "crossover";
         public override string DisplayName => "Meter range crossover";
         public override string Description =>
-            "The 522 held at 0.19 / 1.9 / 19 V while each meter reads it on two adjacent ranges (lower, upper, lower), "
-            + "so the 522 cancels: each meter's own range-to-range scaling - this is what says which meter is off.";
+            "The 522 held just under the top of Meter A's three lowest ranges (0.19 / 1.9 / 19 V for a 2001) while each "
+            + "meter reads it on the lowest range that holds it and the next one up (lower, upper, lower), so the 522 "
+            + "cancels: each meter's own range-to-range scaling - this is what says which meter is off.";
 
         protected override string RunsInDefault => Standard;
 
@@ -978,27 +927,37 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
 
         protected override async Task<string> RunCheckAsync(IPhaseContext ctx, Rig rig)
         {
-            var points = new[] { (0.19, 0.2, 2.0), (1.9, 2.0, 20.0), (19.0, 20.0, 200.0) }
-                .Where(p => p.Item1 <= rig.MaxVolts).ToList();
+            // 95 % of Meter A's lowest full scales, below the hazardous 30 V.
+            var values = rig.A.Driver.Ranges(Volts).Select(r => 0.95 * r.FullScale)
+                .Where(v => v < 30 && v <= rig.MaxVolts && rig.Source.Model.Fitting(v, current: false) is not null)
+                .Take(3).ToList();
             var lines = new List<string>();
             var worst = 0.0;
-            for (var i = 0; i < points.Count; i++)
+            for (var i = 0; i < values.Count; i++)
             {
-                var (value, lowFs, highFs) = points[i];
+                var value = values[i];
                 var range = rig.Source.Model.Fitting(value, current: false)!.Value;
-                var progress = (double)i / points.Count;
-                var l1 = await rig.MeasureAsync(At(range, value), $"{rig.Format(value)}, meters on {RangeLabel(lowFs)}", progress, lowFs);
-                var h = await rig.MeasureAsync(At(range, value), $"{rig.Format(value)}, meters on {RangeLabel(highFs)}", progress, highFs);
-                var l2 = await rig.MeasureAsync(At(range, value), $"{rig.Format(value)}, meters on {RangeLabel(lowFs)} again", progress, lowFs);
-                var da = (h.A - (l1.A + l2.A) / 2) / value * 1e6;
-                var db = (h.B - (l1.B + l2.B) / 2) / value * 1e6;
-                var tol = (MeterTolerance(lowFs, value, 0) + MeterTolerance(highFs, value, 0)) / value * 1e6;
-                rig.Result($"{RangeLabel(highFs)} vs {RangeLabel(lowFs)} at {rig.Format(value)} · {rig.NameA}", da, "ppm", $"{Ppm(da)} {Mark(da, tol)}");
-                rig.Result($"{RangeLabel(highFs)} vs {RangeLabel(lowFs)} at {rig.Format(value)} · {rig.NameB}", db, "ppm", $"{Ppm(db)} {Mark(db, tol)} (spec ±{N(tol, "0")} ppm)");
-                worst = Math.Max(worst, Math.Max(Math.Abs(da), Math.Abs(db)) / tol);
-                lines.Add($"{RangeLabel(highFs)}/{RangeLabel(lowFs)}: {rig.NameA} {Ppm(da)}, {rig.NameB} {Ppm(db)}");
+                var progress = (double)i / values.Count;
+                var low = rig.Meters.ToDictionary(m => m, m => m.RangeFor(value));
+                var high = rig.Meters.ToDictionary(m => m, m => m.Above(low[m]) ?? low[m]);
+                var l1 = await rig.MeasureAsync(At(range, value), $"{rig.Format(value)}, meters on their lower range", progress, m => low[m]);
+                var h = await rig.MeasureAsync(At(range, value), $"{rig.Format(value)}, meters on their upper range", progress, m => high[m]);
+                var l2 = await rig.MeasureAsync(At(range, value), $"{rig.Format(value)}, meters on their lower range again", progress, m => low[m]);
+                var parts = new List<string>();
+                foreach (var m in rig.Meters)
+                {
+                    var d = (rig.Of(h, m) - (rig.Of(l1, m) + rig.Of(l2, m)) / 2) / value * 1e6;
+                    var tol = (m.Tolerance(low[m], value, allowance: false) + m.Tolerance(high[m], value, allowance: false)) / value * 1e6;
+                    var ranges = $"{m.Label(high[m])} vs {m.Label(low[m])}";
+                    rig.Result($"{ranges} at {rig.Format(value)} · {m.Name}", d, "ppm", $"{Ppm(d)} {Mark(d, tol)} (spec ±{N(tol, "0")} ppm)");
+                    // Meter C is a referee here too, but the verdict is about A and B.
+                    if (m != rig.C)
+                        worst = Math.Max(worst, Math.Abs(d) / tol);
+                    parts.Add($"{m.Name} {ranges} {Ppm(d)}");
+                }
+                lines.Add($"{rig.Format(value)}: {string.Join(", ", parts)}");
             }
-            if (points.Count == 0)
+            if (values.Count == 0)
                 return "Not run: above the highest voltage.";
             var verdict = $"{(worst <= 1 ? "✓ both meters' ranges consistent" : "⚠ a meter's ranges disagree")}: {string.Join("; ", lines)}";
             rig.Note("Crossover verdict", verdict);
@@ -1038,25 +997,25 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
                 var errA = (a - value) / value * 1e6;
                 var errB = (b - value) / value * 1e6;
                 var mv = rig.MeterVolts(value);
-                var tolMeter = MeterTolerance(MeterRange(mv), mv, rig.Allowance) / Math.Abs(mv) * 1e6;
+                var tolMeterA = rig.A.TolerancePpm(mv);
+                var tolMeterB = rig.B.TolerancePpm(mv);
                 var tolSource = SourceTolerance(range, value) / value * 1e6 + rig.ShuntPpm;
-                var tol = tolMeter + tolSource;
+                var tol = tolMeterA + tolSource;
+                var tolB = tolMeterB + tolSource;
                 var third = "";
                 if (rig.HasC)
                 {
                     var errC = (rig.AsValue(p.C) - value) / value * 1e6;
-                    var fsC = rig.RangeC(MeterRange(mv), mv);
-                    var tolC = rig.ToleranceC(fsC, mv) / Math.Abs(mv) * 1e6 + tolSource;
-                    var side = Math.Abs(errB - errA) > 2 * Math.Max(2, rig.ResolutionC(p) / Math.Abs(mv) * 1e6)
-                        ? Sides(errA - errC, errB - errC, Math.Max(2, rig.ResolutionC(p) / Math.Abs(mv) * 1e6))
-                        : null;
+                    var tolC = rig.C!.TolerancePpm(mv) + tolSource;
+                    var discernible = Math.Max(2, rig.Discernible(p, mv) / Math.Abs(mv) * 1e6);
+                    var side = Math.Abs(errB - errA) > 2 * discernible ? Sides(errA - errC, errB - errC, discernible) : null;
                     third = $" · {rig.NameC} {Ppm(errC)} {Mark(errC, tolC)}"
                         + (side is null ? "" : $" → sides with {(side == "A" ? rig.NameA : rig.NameB)}");
                     if (side is not null)
                         sided.Add($"{rig.Format(value)} with {(side == "A" ? rig.NameA : rig.NameB)}");
                 }
                 rig.Result($"{rig.Format(value)} on {range.Label()}", errA, "ppm",
-                    $"{rig.NameA} {Ppm(errA)} {Mark(errA, tol)} · {rig.NameB} {Ppm(errB)} {Mark(errB, tol)} · Δ {Ppm(errB - errA)} {Mark(errB - errA, 2 * tolMeter)} (±{N(tol, "0")} ppm){third}");
+                    $"{rig.NameA} {Ppm(errA)} {Mark(errA, tol)} (±{N(tol, "0")} ppm) · {rig.NameB} {Ppm(errB)} {Mark(errB, tolB)} (±{N(tolB, "0")} ppm) · Δ {Ppm(errB - errA)} {Mark(errB - errA, tolMeterA + tolMeterB)}{third}");
                 worstA = Math.Max(worstA, Math.Abs(errA) / tol);
                 lines.Add($"{rig.Format(value)} {Ppm(errA)}");
             }
@@ -1115,7 +1074,7 @@ public sealed class CalibratorCheckTemplate : ProgrammeTemplate
             var duration = TimeSpan.FromHours(ctx.Settings.Number("hours"));
 
             await rig.Source.SetAsync(At(range, value));
-            await rig.SetMeterRangesAsync(MeterRange(rig.MeterVolts(value)), MeterRange(rig.MeterVolts(value)), rig.MeterVolts(value));
+            await rig.SetMeterRangesAsync(m => m.RangeFor(rig.MeterVolts(value)));
             ctx.SetStatus($"{rig.Format(value)}: settling {rig.Settle.TotalSeconds:0} s", 0);
             await Task.Delay(rig.Settle, ctx.Cancellation);
 

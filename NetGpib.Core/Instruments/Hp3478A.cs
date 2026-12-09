@@ -94,7 +94,7 @@ public static class Hp3478aRanges
     };
 }
 
-public sealed class Hp3478A : InstrumentDriverBase, IMultimeter, IStreamingInstrument
+public sealed class Hp3478A : InstrumentDriver, IMultimeter, IStreamingInstrument
 {
     public Hp3478A(GpibTransport transport, int address) : base(transport, address)
     {
@@ -130,8 +130,10 @@ public sealed class Hp3478A : InstrumentDriverBase, IMultimeter, IStreamingInstr
     public Task SetDisplayTextAsync(string? text) =>
         SendCommandAsync(string.IsNullOrEmpty(text) ? "D1" : $"D2{text}\n");
 
+    // ---- IMultimeter
+
     // IMultimeter's generic function enum maps onto the subset of Hp3478aFunction that applies.
-    public Task SetFunctionAsync(MultimeterFunction function) => SetFunctionAsync(function switch
+    private static Hp3478aFunction ToHp(MultimeterFunction function) => function switch
     {
         MultimeterFunction.DcVoltage => Hp3478aFunction.DcVoltage,
         MultimeterFunction.AcVoltage => Hp3478aFunction.AcVoltage,
@@ -139,7 +141,53 @@ public sealed class Hp3478A : InstrumentDriverBase, IMultimeter, IStreamingInstr
         MultimeterFunction.DcCurrent => Hp3478aFunction.DcCurrent,
         MultimeterFunction.AcCurrent => Hp3478aFunction.AcCurrent,
         _ => throw new NotSupportedException($"HP 3478A does not support {function}"),
-    });
+    };
+
+    public Task SetFunctionAsync(MultimeterFunction function) => SetFunctionAsync(ToHp(function));
+
+    private static IEnumerable<(int Code, MeterRange Range)> CodedRanges(MultimeterFunction function) =>
+        Hp3478aRanges.For(ToHp(function)).Where(o => o.RangeCode is not null)
+            .Select(o => (o.RangeCode!.Value, MeterRange.FromLabel(o.Label)));
+
+    public IReadOnlyList<MeterRange> Ranges(MultimeterFunction function) => CodedRanges(function).Select(c => c.Range).ToList();
+
+    // 5½ digits read to 302999 counts, only 1 % over: count on none.
+    public double OverRange => 1.0;
+
+    public Task SetRangeAsync(MultimeterFunction function, double fullScale) =>
+        SetRangeAsync(CodedRanges(function).Where(c => MeterRange.Match([c.Range], fullScale) is not null)
+            .Select(c => (int?)c.Code).FirstOrDefault()
+            ?? throw new ArgumentOutOfRangeException(nameof(fullScale), $"The 3478A has no {fullScale} range for {function}."));
+
+    public Task SetAutoRangeAsync(MultimeterFunction function) => SetRangeAsync(null);
+
+    // 5½ digits (its slowest, 10-PLC integration) and autozero, whatever the care asked for:
+    // the 3478A has nothing slower or quieter.
+    public async Task<string> PrepareForPrecisionAsync(MultimeterFunction function, MeasurementCare care)
+    {
+        await SetFunctionAsync(ToHp(function));
+        await SetDigitsAsync(Hp3478aDigits.FiveAndHalf);
+        await SetAutozeroAsync(true);
+        return "5½ digits, autozero on";
+    }
+
+    public double Resolution(MultimeterFunction function, double fullScale, MeasurementCare care) =>
+        MeterRange.Step(fullScale, 6);
+
+    // DC volts, 1-year (cal temp ±5 °C) spec as ±(% of reading + counts) on 5½ digits with
+    // autozero on, from Table 4-3 of the 3478A operator's manual.
+    public MeterAccuracy DcVoltsAccuracy(double fullScale)
+    {
+        var step = MeterRange.Step(fullScale, 6);
+        return fullScale switch
+        {
+            <= 0.035 => MeterAccuracy.FromCounts(0.035, 40, step, fullScale, "1-year"),
+            <= 0.35 => MeterAccuracy.FromCounts(0.007, 5, step, fullScale, "1-year"),
+            <= 3.5 => MeterAccuracy.FromCounts(0.006, 2, step, fullScale, "1-year"),
+            <= 35 => MeterAccuracy.FromCounts(0.007, 4, step, fullScale, "1-year"),
+            _ => MeterAccuracy.FromCounts(0.007, 2, step, fullScale, "1-year"),
+        };
+    }
 
     // The 3478A's documented overload sentinel for whatever function/range is active.
     private const string OverloadSentinel = "+9.99999E+9";

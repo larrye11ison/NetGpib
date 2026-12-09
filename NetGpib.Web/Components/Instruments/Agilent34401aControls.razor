@@ -1,4 +1,4 @@
-@inherits MeterControlsBase
+@inherits MeterControls
 @using NetGpib.Core.Instruments.Streaming
 
 @*
@@ -50,7 +50,7 @@
             </div>
             <div class="control-row">
                 <span class="control-label">Range</span>
-                <Segmented TValue="Agilent34401aRange?" Options="RangeOptions(state.Function)" Label="RangeLabel"
+                <Segmented TValue="MeterRange?" Options="RangeOptions(state.Function)" Label="RangeLabel"
                            Selected="r => r is null ? state.AutoRange : !state.AutoRange && SameRange(r.Value, state.Range)"
                            OnSelect="SetRangeAsync" Disabled="Busy" AriaLabel="Range" />
             </div>
@@ -158,12 +158,12 @@
 
     private static string FunctionLabel(Agilent34401aFunction f) => InstrumentCatalogs.Agilent34401aFunctionLabel(f);
 
-    private static IEnumerable<Agilent34401aRange?> RangeOptions(Agilent34401aFunction f) =>
-        [null, .. Agilent34401aRanges.For(f).Select(r => (Agilent34401aRange?)r)];
+    private static IEnumerable<MeterRange?> RangeOptions(Agilent34401aFunction f) =>
+        [null, .. Agilent34401aRanges.For(f).Select(r => (MeterRange?)r)];
 
-    private static string RangeLabel(Agilent34401aRange? r) => r?.Label ?? "Auto";
+    private static string RangeLabel(MeterRange? r) => r?.Label ?? "Auto";
 
-    private static bool SameRange(Agilent34401aRange r, double fullScale) =>
+    private static bool SameRange(MeterRange r, double fullScale) =>
         Math.Abs(Math.Log10(r.FullScale / fullScale)) < 0.1;
 
     // Each function keeps its own range and integration time on the meter: read them back.
@@ -175,7 +175,7 @@
         Reading = null;
     });
 
-    private Task SetRangeAsync(Agilent34401aRange? range) => range is { } r
+    private Task SetRangeAsync(MeterRange? range) => range is { } r
         ? RunCommandAsync(() => Driver.SetRangeAsync(_state!.Function, r.FullScale),
             () => _state = _state! with { AutoRange = false, Range = r.FullScale })
         : RunCommandAsync(() => Driver.SetAutoRangeAsync(_state!.Function), () => _state = _state! with { AutoRange = true });

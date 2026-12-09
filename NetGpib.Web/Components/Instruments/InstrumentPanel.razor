@@ -109,11 +109,14 @@
                     case Agilent34401A dmm34401:
                         <Agilent34401aControls Driver="dmm34401" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;
-                    case KeithleyScpiDmm kdmm:
+                    case KeithleyDmm kdmm:
                         <KeithleyDmmControls Driver="kdmm" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;
                     case Agilent66332A psu:
                         <Agilent66332aControls Driver="psu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        break;
+                    case Keithley2420 smu:
+                        <Keithley2420Controls Driver="smu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;
                     case Edc522 edc:
                         <Edc522Controls Driver="edc" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />

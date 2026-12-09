@@ -4,7 +4,7 @@ using NetGpib.Core.Instruments.Errors;
 
 namespace NetGpib.Core.Instruments;
 
-// Base for SCPI and "pretty much SCPI" instruments (34401A, Keithley 2001/2002, 2400-series
+// Base for SCPI and "pretty much SCPI" instruments (34401A, Keithley 2001/2002/2700, 2400-series
 // SMUs, 66xxA supplies, ...). A new driver inheriting from this gets, without extra code:
 //   - every command verified via the status byte (see ScpiErrorReporter), with the
 //     instrument's own error message surfaced on failure, e.g. -222 "Data out of range";
@@ -14,9 +14,9 @@ namespace NetGpib.Core.Instruments;
 //     of "ibrd failed").
 //
 // Quirky instruments override ErrorReporter with a configured ScpiErrorReporter (e.g.
-// ErrorQuery = "ERR?"); non-SCPI ones should derive from InstrumentDriverBase instead and
+// ErrorQuery = "ERR?"); non-SCPI ones should derive from InstrumentDriver instead and
 // supply their own IErrorReporter.
-public abstract class ScpiInstrumentDriver : InstrumentDriverBase
+public abstract class ScpiInstrumentDriver : InstrumentDriver
 {
     protected ScpiInstrumentDriver(GpibTransport transport, int address) : base(transport, address)
     {

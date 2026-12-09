@@ -6,7 +6,7 @@ using NetGpib.Web.Components.Graph;
 namespace NetGpib.Web.Components.Instruments;
 
 // Common plumbing for a per-instrument control surface rendered inside an InstrumentPanel.
-public abstract class InstrumentControlsBase : ComponentBase, IDisposable
+public abstract class InstrumentControls : ComponentBase, IDisposable
 {
     [Parameter, EditorRequired] public LiveReading Live { get; set; } = default!;
 

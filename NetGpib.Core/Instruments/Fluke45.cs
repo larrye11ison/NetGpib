@@ -99,7 +99,7 @@ public sealed record Fluke45State(
     Fluke45Rate Rate,
     Fluke45Function? Secondary);
 
-public sealed class Fluke45 : InstrumentDriverBase, IMultimeter, IStreamingInstrument
+public sealed class Fluke45 : InstrumentDriver, IMultimeter, IStreamingInstrument
 {
     public Fluke45(GpibTransport transport, int address) : base(transport, address)
     {
@@ -202,7 +202,9 @@ public sealed class Fluke45 : InstrumentDriverBase, IMultimeter, IStreamingInstr
         return (primary, parts.Length > 1 ? Fluke45Reading.Parse(parts[1]) : null);
     }
 
-    public Task SetFunctionAsync(MultimeterFunction function) => SetFunctionAsync(function switch
+    // ---- IMultimeter
+
+    private static Fluke45Function ToFluke(MultimeterFunction function) => function switch
     {
         MultimeterFunction.DcVoltage => Fluke45Function.VoltsDc,
         MultimeterFunction.AcVoltage => Fluke45Function.VoltsAc,
@@ -210,7 +212,45 @@ public sealed class Fluke45 : InstrumentDriverBase, IMultimeter, IStreamingInstr
         MultimeterFunction.AcCurrent => Fluke45Function.AmpsAc,
         MultimeterFunction.Resistance => Fluke45Function.Ohms,
         _ => throw new NotSupportedException($"Fluke 45 does not support {function}"),
-    });
+    };
+
+    public Task SetFunctionAsync(MultimeterFunction function) => SetFunctionAsync(ToFluke(function));
+
+    // The ranges at the slow rate, which PrepareForPrecisionAsync selects: a range code means a
+    // different full scale at the other rates (RANGE 1 is 100 mV slow, 300 mV medium).
+    private static IEnumerable<(int Code, MeterRange Range)> CodedRanges(MultimeterFunction function) =>
+        Fluke45Ranges.For(ToFluke(function), Fluke45Rate.Slow).Select(o => (o.Code, MeterRange.FromLabel(o.Label)));
+
+    public IReadOnlyList<MeterRange> Ranges(MultimeterFunction function) => CodedRanges(function).Select(c => c.Range).ToList();
+
+    // Slow rate reads to 99999 counts: just under full scale.
+    public double OverRange => 1.0;
+
+    public Task SetRangeAsync(MultimeterFunction function, double fullScale) =>
+        SetRangeAsync(CodedRanges(function).Where(c => MeterRange.Match([c.Range], fullScale) is not null)
+            .Select(c => (int?)c.Code).FirstOrDefault()
+            ?? throw new ArgumentOutOfRangeException(nameof(fullScale), $"The Fluke 45 has no {fullScale} range for {function} at the slow rate."));
+
+    public Task SetAutoRangeAsync(MultimeterFunction function) => SetAutoRangeAsync();
+
+    // The slow rate (5 digits, its quietest) whatever the care asked for; secondary display off
+    // so it doesn't slow the readings down.
+    public async Task<string> PrepareForPrecisionAsync(MultimeterFunction function, MeasurementCare care)
+    {
+        await EnsureInternalTriggerAsync();
+        await SetFunctionAsync(ToFluke(function));
+        await SetSecondaryFunctionAsync(null);
+        await SetRateAsync(Fluke45Rate.Slow);
+        return "slow rate (5 digits), secondary display off";
+    }
+
+    public double Resolution(MultimeterFunction function, double fullScale, MeasurementCare care) =>
+        MeterRange.Step(fullScale, 6);
+
+    // DC volts at the slow rate, 1-year spec from the Fluke 45 users manual (appendix A):
+    // 0.025 % of reading + 6 counts on every range (the medium and fast rates are + 2 counts).
+    public MeterAccuracy DcVoltsAccuracy(double fullScale) =>
+        MeterAccuracy.FromCounts(0.025, 6, MeterRange.Step(fullScale, 6), fullScale, "1-year");
 
     public async Task<double> MeasureAsync()
     {

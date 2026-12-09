@@ -20,6 +20,16 @@ public static class InstrumentRegistry
         },
         new InstrumentDefinition
         {
+            Key = "keithley-2420",
+            DisplayName = "Keithley 2420 SourceMeter",
+            SupportsIdn = true,
+            IdnMatch = Keithley2420.MatchesIdn,
+            CreateDriver = (transport, pad) => new Keithley2420(transport, pad),
+            DriverType = typeof(Keithley2420),
+            Catalog = InstrumentCatalogs.ForKeithley2420,
+        },
+        new InstrumentDefinition
+        {
             Key = "hp-3478a",
             DisplayName = "HP 3478A Digital Multimeter",
             SupportsIdn = false,
@@ -78,6 +88,16 @@ public static class InstrumentRegistry
         },
         new InstrumentDefinition
         {
+            Key = "keithley-2700",
+            DisplayName = "Keithley 2700 Multimeter/Data Acquisition System",
+            SupportsIdn = true,
+            IdnMatch = Keithley2700.MatchesIdn,
+            CreateDriver = (transport, pad) => new Keithley2700(transport, pad),
+            DriverType = typeof(Keithley2700),
+            Catalog = InstrumentCatalogs.ForKeithley2700,
+        },
+        new InstrumentDefinition
+        {
             Key = "edc-522",
             DisplayName = "Krohn-Hite 522 DC Voltage Standard",
             SupportsIdn = true,
@@ -99,6 +119,10 @@ public static class InstrumentRegistry
             Catalog = InstrumentCatalogs.ForEdc522OneVolt,
         },
     };
+
+    // The definition of a driver's instrument.
+    public static InstrumentDefinition? FindByDriver(IInstrumentDriver driver) =>
+        Definitions.FirstOrDefault(d => d.DriverType == driver.GetType());
 
     public static InstrumentDefinition? FindByKey(string key) =>
         Definitions.FirstOrDefault(d => d.Key == key);

@@ -222,7 +222,7 @@ public sealed record Edc522Status(string Text)
         string.Join(", ", text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 }
 
-public class Edc522 : InstrumentDriverBase
+public class Edc522 : InstrumentDriver
 {
     // Identified by its "?" status answer: "ID?" is unknown to older firmware, and lands in the
     // buffer "B" reads back, while "?" leaves it alone.

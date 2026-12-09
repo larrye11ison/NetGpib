@@ -1,0 +1,339 @@
+@inherits InstrumentControls
+@using System.Globalization
+@using NetGpib.Core.Instruments.Catalog
+
+@*
+  Keithley 2420 SourceMeter: sources voltage or current, with a compliance limit on the other
+  quantity, and measures both. It only measures while its output is on, so with the output off
+  the readback says so instead of showing numbers. The source, range, level and limit are
+  applied together; the instrument's own state is read back when the card loads and after
+  every change.
+*@
+
+<div class="instrument-layout">
+    <div class="display-col">
+        <div class="lcd-stack">
+            <Readout Value="@VoltageText" Unit="@(_outputOff ? "" : "V")" Mode="@VoltageMode" Live="@IsLive"
+                     Tick="@Stats.Frame" Rate="@Stats.Rate" Fault="@(_compliance && _state?.Source == SmuSource.Current)"
+                     Placeholder="--.----" />
+            <Readout Value="@CurrentText" Unit="@(_outputOff ? "" : _currentUnit.Unit)" Mode="@CurrentMode" Live="@IsLive"
+                     Tick="@Stats.Frame" ShowRate="false" Fault="@(_compliance && _state?.Source == SmuSource.Voltage)"
+                     Placeholder="-.-----" />
+        </div>
+        <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive">
+            @(IsLive ? "Stop readback" : "Run readback")
+        </button>
+        @if (StreamError is not null)
+        {
+            <p class="inline-error">@StreamError</p>
+        }
+    </div>
+
+    <div class="controls-col">
+        <div class="control-row">
+            <span class="control-label">Output</span>
+            @if (_state is { } st)
+            {
+                <button type="button" class="output-toggle @(st.Output ? "is-on" : "")" disabled="@Busy" @onclick="ToggleOutputAsync"
+                        aria-pressed="@(st.Output ? "true" : "false")">
+                    <span class="output-led"></span>
+                    @(st.Output ? "ON" : "OFF")
+                </button>
+                <span class="hint">When off: @OffStateHint(st.OffState)</span>
+            }
+            else
+            {
+                <button type="button" class="btn" disabled="@Busy" @onclick="RefreshStateAsync">State unknown - retry</button>
+            }
+        </div>
+
+        <form class="smu-form" @onsubmit="ApplyAsync">
+            <div class="control-row">
+                <span class="control-label">Source</span>
+                <Segmented TValue="SmuSource" Options="Sources" Label="@(s => s == SmuSource.Voltage ? "Voltage" : "Current")"
+                           Selected="s => s == _source" OnSelect="SelectSource" Disabled="Busy" AriaLabel="Source function" />
+            </div>
+            <div class="control-row">
+                <span class="control-label" title="Auto: the 2420 picks the range for the level">Source range</span>
+                <Segmented TValue="double?" Options="RangeOptions" Label="RangeLabel"
+                           Selected="r => r == _range" OnSelect="r => _range = r" Disabled="Busy" AriaLabel="Source range" />
+            </div>
+            <div class="setpoint-form">
+                <label class="field">
+                    <span class="field-label">@(_source == SmuSource.Voltage ? "Voltage" : "Current")</span>
+                    <span class="input-unit">
+                        <input type="text" inputmode="decimal" @bind="_levelInput" @bind:event="oninput" />
+                        <span>@LevelUnit</span>
+                    </span>
+                </label>
+                <label class="field">
+                    <span class="field-label" title="Compliance: the source won't let this be exceeded">@(_source == SmuSource.Voltage ? "Current limit" : "Voltage limit")</span>
+                    <span class="input-unit">
+                        <input type="text" inputmode="decimal" @bind="_limitInput" @bind:event="oninput" />
+                        <span>@LimitUnit</span>
+                    </span>
+                </label>
+                <button type="submit" class="btn btn-primary" disabled="@Busy">Apply</button>
+            </div>
+            <p class="hint">
+                Up to ±3.15 A at 21 V, ±1.05 A at 63 V. A negative current is sunk: the 2420 can load a battery as well as charge it.
+                @if (_state is { FixedMode: false })
+                {
+                    <br /><text>The source is set up for a sweep or list from the front panel; Apply sets it back to a fixed level.</text>
+                }
+            </p>
+        </form>
+
+        @if (CommandError is not null)
+        {
+            <p class="inline-error">@CommandError</p>
+        }
+    </div>
+</div>
+
+<details class="advanced">
+    <summary>More settings</summary>
+    <div class="advanced-body">
+        @if (_state is { } s)
+        {
+            <div class="smu-settings">
+                <div class="control-row">
+                    <span class="control-label" title="Power-line cycles per reading: longer is quieter but slower">Integration (NPLC)</span>
+                    <Segmented TValue="double" Options="Keithley2420.Nplcs" Label="@(n => n.ToString("0.##", CultureInfo.InvariantCulture))"
+                               Selected="n => Math.Abs(n - s.Nplc) < 1e-6" Disabled="Busy" AriaLabel="Integration time"
+                               OnSelect="n => SetAsync(() => Driver.SetNplcAsync(n))" />
+                </div>
+                <div class="control-row">
+                    <span class="control-label" title="4-wire: voltage measured and regulated at the sense leads">Sensing</span>
+                    <Segmented TValue="bool" Options="Flags" Label="@(f => f ? "4-wire" : "2-wire")"
+                               Selected="f => f == s.RemoteSense" Disabled="Busy" AriaLabel="Sensing"
+                               OnSelect="f => SetAsync(() => Driver.SetRemoteSenseAsync(f))" />
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Terminals</span>
+                    <Segmented TValue="bool" Options="Flags" Label="@(f => f ? "Rear" : "Front")"
+                               Selected="f => f == s.RearTerminals" Disabled="Busy" AriaLabel="Terminals"
+                               OnSelect="f => SetAsync(() => Driver.SetRearTerminalsAsync(f))" />
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Output-off state</span>
+                    <Segmented TValue="SmuOutputOffState" Options="OffStates" Label="InstrumentCatalogs.SmuOffStateLabel"
+                               Selected="o => o == s.OffState" Disabled="Busy" AriaLabel="Output-off state"
+                               OnSelect="o => SetAsync(() => Driver.SetOutputOffStateAsync(o))" />
+                    <span class="hint">@OffStateHint(s.OffState). Use high impedance with a battery connected.</span>
+                </div>
+            </div>
+        }
+        @BusTools
+    </div>
+</details>
+
+@code {
+    [Parameter, EditorRequired] public Keithley2420 Driver { get; set; } = default!;
+
+    private static readonly SmuSource[] Sources = [SmuSource.Voltage, SmuSource.Current];
+    private static readonly bool[] Flags = [false, true];
+    private static readonly SmuOutputOffState[] OffStates =
+        [SmuOutputOffState.HighImpedance, SmuOutputOffState.Normal, SmuOutputOffState.Zero, SmuOutputOffState.Guard];
+
+    // A display unit: what a value is divided by, and its label.
+    private readonly record struct Scale(double Factor, string Unit);
+
+    private static readonly Scale[] CurrentScales = [new(1, "A"), new(1e-3, "mA"), new(1e-6, "µA"), new(1e-9, "nA")];
+
+    private Keithley2420State? _state;
+
+    // The form (applied together with Apply).
+    private SmuSource _source;
+    private double? _range;
+    private string? _levelInput;
+    private string? _limitInput;
+
+    // The latest reading.
+    private string? _measuredVoltage;
+    private string? _measuredCurrent;
+    private Scale _currentUnit = CurrentScales[1];
+    private bool _outputOff;
+    private bool _compliance;
+    private bool _rangeCompliance;
+
+    protected override Task OnInitializedAsync() => RefreshStateAsync();
+
+    private Task RefreshStateAsync() => RunCommandAsync(LoadStateAsync);
+
+    private async Task LoadStateAsync()
+    {
+        var state = await Driver.GetStateAsync();
+        _state = state;
+        _source = state.Source;
+        // "21.00" is the 20 V range: range queries answer 105 % of it.
+        _range = state.SourceAutoRange ? null : MeterRange.Match(Keithley2420.Ranges(state.Source), state.SourceRange)?.FullScale;
+        _levelInput = FormatInput(state.Level * LevelFactor);
+        _limitInput = FormatInput(state.Compliance * LimitFactor);
+        if (state.Output && _outputOff)
+        {
+            // Just switched on: don't show readings from before it was switched off.
+            _measuredVoltage = null;
+            _measuredCurrent = null;
+        }
+        _outputOff = !state.Output;
+    }
+
+    // Voltages in V; currents typed in mA.
+    private double LevelFactor => _source == SmuSource.Voltage ? 1 : 1e3;
+    private double LimitFactor => _source == SmuSource.Voltage ? 1e3 : 1;
+    private string LevelUnit => _source == SmuSource.Voltage ? "V" : "mA";
+    private string LimitUnit => _source == SmuSource.Voltage ? "mA" : "V";
+
+    private IReadOnlyList<double?> RangeOptions =>
+        [null, .. Keithley2420.Ranges(_source).Select(r => (double?)r.FullScale)];
+
+    private string RangeLabel(double? fullScale) => fullScale is { } fs
+        ? Keithley2420.Ranges(_source).First(r => r.FullScale == fs).Label
+        : "Auto";
+
+    private void SelectSource(SmuSource source)
+    {
+        if (source == _source)
+            return;
+        _source = source;
+        _range = null;
+        // The instrument's values for that source, if it's already on it; otherwise start safe.
+        if (_state is { } s && s.Source == source)
+        {
+            _levelInput = FormatInput(s.Level * LevelFactor);
+            _limitInput = FormatInput(s.Compliance * LimitFactor);
+        }
+        else
+        {
+            _levelInput = "0";
+            _limitInput = source == SmuSource.Voltage ? "10" : "1";
+        }
+    }
+
+    private static string OffStateHint(SmuOutputOffState state) => state switch
+    {
+        SmuOutputOffState.HighImpedance => "output relay open, disconnected",
+        SmuOutputOffState.Normal => "still connected, held at 0 V with a current limit of 0.5 % of the range",
+        SmuOutputOffState.Zero => "still connected, held at 0 V with the full current limit",
+        SmuOutputOffState.Guard => "guard (6-wire ohms)",
+        _ => state.ToString(),
+    };
+
+    // ---- display
+
+    private string? VoltageText => _outputOff ? "OFF" : _measuredVoltage;
+    private string? CurrentText => _outputOff ? "OFF" : _measuredCurrent;
+
+    private string VoltageMode => _state is not { } s ? "VOLTAGE"
+        : s.Source == SmuSource.Voltage
+            ? $"SOURCE V · SET {FormatVolts(s.Level)}"
+            : $"MEASURE V · LIMIT {FormatVolts(s.Compliance)}{ComplianceTag(SmuSource.Current)}";
+
+    private string CurrentMode => _state is not { } s ? "CURRENT"
+        : s.Source == SmuSource.Current
+            ? $"SOURCE I · SET {FormatAmps(s.Level)}"
+            : $"MEASURE I · LIMIT {FormatAmps(s.Compliance)}{ComplianceTag(SmuSource.Voltage)}";
+
+    // On the limited quantity's display: it's being held at its limit.
+    private string ComplianceTag(SmuSource source) => _state?.Source != source || _outputOff ? ""
+        : _compliance ? " · CMPL" : _rangeCompliance ? " · RANGE CMPL" : "";
+
+    private static string FormatVolts(double v) =>
+        Math.Abs(v) < 1 && v != 0 ? $"{(v * 1e3).ToString("0.###", CultureInfo.InvariantCulture)} mV" : $"{v.ToString("0.####", CultureInfo.InvariantCulture)} V";
+
+    private static string FormatAmps(double a)
+    {
+        var scale = ScaleFor(a);
+        return $"{(a / scale.Factor).ToString("0.###", CultureInfo.InvariantCulture)} {scale.Unit}";
+    }
+
+    private static Scale ScaleFor(double amps) =>
+        CurrentScales.FirstOrDefault(s => Math.Abs(amps) >= s.Factor * 0.9995, CurrentScales[^1]);
+
+    private static string FormatInput(double value) => value.ToString("0.#########", CultureInfo.InvariantCulture);
+
+    // ---- commands
+
+    private Task ToggleOutputAsync()
+    {
+        var target = _state?.Output != true;
+        return SetAsync(() => Driver.SetOutputEnabledAsync(target));
+    }
+
+    // Sends a change, then reads the state back so the card shows what the 2420 accepted.
+    private Task SetAsync(Func<Task> change) => RunCommandAsync(async () =>
+    {
+        try
+        {
+            await change();
+        }
+        finally
+        {
+            await LoadStateAsync();
+        }
+    });
+
+    private Task ApplyAsync()
+    {
+        if (!TryParse(_levelInput, out var level) || !TryParse(_limitInput, out var limit) || limit <= 0)
+        {
+            CommandError = "Enter a number for the level and a positive one for the limit.";
+            return Task.CompletedTask;
+        }
+
+        var source = _source;
+        var range = _range;
+        var levelSi = level / LevelFactor;
+        var limitSi = limit / LimitFactor;
+        return SetAsync(() => Driver.SetSourceAsync(source, levelSi, limitSi, range));
+    }
+
+    private static bool TryParse(string? text, out double value) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
+
+    // ---- readback
+
+    private void ToggleLive()
+    {
+        if (IsLive)
+        {
+            StopStreaming();
+            return;
+        }
+
+        StartStreaming(Driver, reading =>
+        {
+            var on = reading.Find("output")?.Value is 1.0;
+            // The output switched from the front panel (or by a programme): follow it.
+            if (_state is { } s && s.Output != on)
+                _state = s with { Output = on };
+
+            _outputOff = !on;
+            if (on)
+            {
+                var volts = reading.Find("voltage")?.Value;
+                var amps = reading.Find("current")?.Value;
+                var compliance = reading.Find("compliance")?.Value ?? 0;
+                _compliance = compliance == 1;
+                _rangeCompliance = compliance == 2;
+                _measuredVoltage = volts is { } v ? ReadingFormat.Fixed(v, 6) : "OVLD";
+                if (amps is { } a)
+                {
+                    if (a != 0)
+                        _currentUnit = ScaleFor(a);
+                    _measuredCurrent = ReadingFormat.Fixed(a / _currentUnit.Factor, 6);
+                }
+                else
+                {
+                    _measuredCurrent = "OVLD";
+                }
+            }
+
+            Plot(reading, "Voltage", "V", on ? reading.Find("voltage")?.Value : null, reading.Find("voltage")?.Raw);
+            Plot(reading, "Current", "A", on ? reading.Find("current")?.Value : null, reading.Find("current")?.Raw);
+            RecordReading(on ? $"{_measuredVoltage} V · {_measuredCurrent} {_currentUnit.Unit}" : "Output off",
+                fault: on && (_compliance || _rangeCompliance));
+        });
+    }
+}

@@ -27,12 +27,9 @@ public enum Agilent34401aFunction
     Resistance4Wire,
 }
 
-// A range by its full scale as sent to ":RANG".
-public readonly record struct Agilent34401aRange(double FullScale, string Label);
-
 public static class Agilent34401aRanges
 {
-    public static IReadOnlyList<Agilent34401aRange> For(Agilent34401aFunction function) => function switch
+    public static IReadOnlyList<MeterRange> For(Agilent34401aFunction function) => function switch
     {
         Agilent34401aFunction.DcVoltage =>
             [new(0.1, "100 mV"), new(1, "1 V"), new(10, "10 V"), new(100, "100 V"), new(1000, "1000 V")],
@@ -50,9 +47,8 @@ public static class Agilent34401aRanges
         _ => [],
     };
 
-    public static Agilent34401aRange? Match(Agilent34401aFunction function, double fullScale) =>
-        For(function).Cast<Agilent34401aRange?>()
-            .FirstOrDefault(r => Math.Abs(Math.Log10(r!.Value.FullScale / fullScale)) < 0.1);
+    public static MeterRange? Match(Agilent34401aFunction function, double fullScale) =>
+        MeterRange.Match(For(function), fullScale);
 }
 
 // Nplc is null for the AC functions (no integration time setting); InputHighImpedance (10 GΩ
@@ -165,7 +161,9 @@ public sealed class Agilent34401A : ScpiInstrumentDriver, IMultimeter, IStreamin
             ? SendCommandAsync(":DISP:TEXT:CLE")
             : SendCommandAsync($":DISP:TEXT \"{text.Replace("\"", "", StringComparison.Ordinal)}\"");
 
-    public Task SetFunctionAsync(MultimeterFunction function) => SetFunctionAsync(function switch
+    // ---- IMultimeter
+
+    private static Agilent34401aFunction ToAgilent(MultimeterFunction function) => function switch
     {
         MultimeterFunction.DcVoltage => Agilent34401aFunction.DcVoltage,
         MultimeterFunction.AcVoltage => Agilent34401aFunction.AcVoltage,
@@ -173,7 +171,69 @@ public sealed class Agilent34401A : ScpiInstrumentDriver, IMultimeter, IStreamin
         MultimeterFunction.AcCurrent => Agilent34401aFunction.AcCurrent,
         MultimeterFunction.Resistance => Agilent34401aFunction.Resistance2Wire,
         _ => throw new NotSupportedException($"34401A does not support {function}"),
-    });
+    };
+
+    public Task SetFunctionAsync(MultimeterFunction function) => SetFunctionAsync(ToAgilent(function));
+
+    public IReadOnlyList<MeterRange> Ranges(MultimeterFunction function) => Agilent34401aRanges.For(ToAgilent(function));
+
+    // 120 % of range.
+    public double OverRange => 1.2;
+
+    public Task SetRangeAsync(MultimeterFunction function, double fullScale) => SetRangeAsync(ToAgilent(function), fullScale);
+
+    public Task SetAutoRangeAsync(MultimeterFunction function) => SetAutoRangeAsync(ToAgilent(function));
+
+    // No digital filter, so Best is a longer integration (100 NPLC) instead. DC volts also gets
+    // the 10 GΩ input, so the meter doesn't load what it measures.
+    private static double PrecisionNplc(MeasurementCare care) => care switch
+    {
+        MeasurementCare.Quick => 1,
+        MeasurementCare.Standard => 10,
+        _ => 100,
+    };
+
+    public async Task<string> PrepareForPrecisionAsync(MultimeterFunction function, MeasurementCare care)
+    {
+        var f = ToAgilent(function);
+        await SetFunctionAsync(f);
+        var done = new List<string>();
+        if (HasIntegrationTime(f))
+        {
+            var nplc = PrecisionNplc(care);
+            await SetNplcAsync(f, nplc);
+            done.Add($"NPLC {nplc.ToString(CultureInfo.InvariantCulture)}");
+        }
+        if (f == Agilent34401aFunction.DcVoltage)
+        {
+            await SetInputHighImpedanceAsync(true);
+            done.Add("10 GΩ input");
+        }
+        try
+        {
+            await SetAutozeroAsync(true);
+            done.Add("autozero on");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            done.Add($"autozero not changed ({ex.Message})");
+        }
+        return string.Join(", ", done);
+    }
+
+    public double Resolution(MultimeterFunction function, double fullScale, MeasurementCare care) =>
+        MeterRange.Step(fullScale, DigitPositions(PrecisionNplc(care)));
+
+    // DC volts, 1-year spec (ppm of reading + ppm of range), by range full scale, from the
+    // DC characteristics table in the 34401A user's guide.
+    public MeterAccuracy DcVoltsAccuracy(double fullScale) => fullScale switch
+    {
+        <= 0.15 => new(50, 35, "1-year"),
+        <= 1.5 => new(40, 7, "1-year"),
+        <= 15 => new(35, 5, "1-year"),
+        <= 150 => new(45, 6, "1-year"),
+        _ => new(45, 10, "1-year"),
+    };
 
     // One reading now. Long timeout: at 100 NPLC a reading takes ~2 s (more with autozero).
     public async Task<double> MeasureAsync() =>

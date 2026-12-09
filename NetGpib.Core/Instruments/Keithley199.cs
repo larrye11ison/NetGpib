@@ -86,7 +86,7 @@ public static class Keithley199Ranges
     };
 }
 
-public sealed class Keithley199 : InstrumentDriverBase, IMultimeter, IStreamingInstrument
+public sealed class Keithley199 : InstrumentDriver, IMultimeter, IStreamingInstrument
 {
     // Pulls the last signed decimal/exponential token out of the response, tolerant of
     // whatever status/function prefix letters precede it (e.g. "NDCV-000.0002E+0") -
@@ -145,8 +145,10 @@ public sealed class Keithley199 : InstrumentDriverBase, IMultimeter, IStreamingI
         return SendCommandAsync($"N{channel}X");
     }
 
+    // ---- IMultimeter
+
     // IMultimeter's generic function enum maps onto the subset of Keithley199Function that applies.
-    public Task SetFunctionAsync(MultimeterFunction function) => SetFunctionAsync(function switch
+    private static Keithley199Function To199(MultimeterFunction function) => function switch
     {
         MultimeterFunction.DcVoltage => Keithley199Function.DcVoltage,
         MultimeterFunction.AcVoltage => Keithley199Function.AcVoltage,
@@ -154,7 +156,54 @@ public sealed class Keithley199 : InstrumentDriverBase, IMultimeter, IStreamingI
         MultimeterFunction.DcCurrent => Keithley199Function.DcCurrent,
         MultimeterFunction.AcCurrent => Keithley199Function.AcCurrent,
         _ => throw new NotSupportedException($"Keithley 199 does not support {function}"),
-    });
+    };
+
+    public Task SetFunctionAsync(MultimeterFunction function) => SetFunctionAsync(To199(function));
+
+    // Code 0 is auto.
+    private static IEnumerable<(int Code, MeterRange Range)> CodedRanges(MultimeterFunction function) =>
+        Keithley199Ranges.For(To199(function)).Where(o => o.RangeCode != 0)
+            .Select(o => (o.RangeCode, MeterRange.FromLabel(o.Label)));
+
+    public IReadOnlyList<MeterRange> Ranges(MultimeterFunction function) => CodedRanges(function).Select(c => c.Range).ToList();
+
+    // Counted on reading to full scale only.
+    public double OverRange => 1.0;
+
+    public Task SetRangeAsync(MultimeterFunction function, double fullScale) =>
+        SetRangeAsync(CodedRanges(function).Where(c => MeterRange.Match([c.Range], fullScale) is not null)
+            .Select(c => (int?)c.Code).FirstOrDefault()
+            ?? throw new ArgumentOutOfRangeException(nameof(fullScale), $"The 199 has no {fullScale} range for {function}."));
+
+    public Task SetAutoRangeAsync(MultimeterFunction function) => SetRangeAsync(0);
+
+    // 5½ digits (line-cycle integration), zero (relative reading) off so readings are absolute,
+    // and the internal filter for Best.
+    public async Task<string> PrepareForPrecisionAsync(MultimeterFunction function, MeasurementCare care)
+    {
+        await SetFunctionAsync(To199(function));
+        await SetRateAsync(Keithley199Rate.FiveAndHalfDigitLineCycle);
+        await SetZeroAsync(false);
+        var filter = care == MeasurementCare.Best;
+        await SetFilterAsync(filter ? Keithley199Filter.Internal : Keithley199Filter.Off);
+        return $"5½ digits, zero off, filter {(filter ? "on" : "off")}";
+    }
+
+    public double Resolution(MultimeterFunction function, double fullScale, MeasurementCare care) =>
+        MeterRange.Step(fullScale, 6);
+
+    // DC volts, 1-year (18-28 °C) spec as ±(% of reading + counts) on 5½ digits, from the 199
+    // manual's specification page. The 300 mV figure assumes the meter has been zeroed.
+    public MeterAccuracy DcVoltsAccuracy(double fullScale)
+    {
+        var step = MeterRange.Step(fullScale, 6);
+        return fullScale switch
+        {
+            <= 0.35 => MeterAccuracy.FromCounts(0.012, 3, step, fullScale, "1-year"),
+            <= 3.5 => MeterAccuracy.FromCounts(0.007, 2, step, fullScale, "1-year"),
+            _ => MeterAccuracy.FromCounts(0.009, 2, step, fullScale, "1-year"),
+        };
+    }
 
     public async Task<double> MeasureAsync() =>
         ParseReading(await Transport.ReadAsync(Address)) ?? throw new MultimeterOverloadException();
