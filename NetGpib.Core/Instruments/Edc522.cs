@@ -222,7 +222,7 @@ public sealed record Edc522Status(string Text)
         string.Join(", ", text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 }
 
-public class Edc522 : InstrumentDriver
+public class Edc522 : InstrumentDriver, IVoltageSource
 {
     // Identified by its "?" status answer: "ID?" is unknown to older firmware, and lands in the
     // buffer "B" reads back, while "?" leaves it alone.
@@ -338,6 +338,20 @@ public class Edc522 : InstrumentDriver
     // Output to zero (crowbar), keeping the range and magnitude for when it's turned back on.
     public Task SetCrowbarAsync(Edc522Setting current, bool crowbar) =>
         SetAsync(current with { Crowbar = crowbar });
+
+    // ------------------------------------------------------------------ IVoltageSource
+
+    // Its largest voltage range short of the 1000 V module (111.111 V on the 100 V range).
+    public double MaxSourceVolts =>
+        Model.Ranges.Where(r => !r.IsCurrent() && r != Edc522Range.Volts1000).Max(r => r.FullScale());
+
+    public bool CanSourceNegative => true;
+
+    // On the smallest range that holds it.
+    public Task SourceVoltsAsync(double volts) => SetValueAsync(volts, current: false);
+
+    // 0 V rather than crowbar: the crowbar string is answered with DATA ERROR.
+    public Task SourceOffAsync() => SetAsync(new Edc522Setting(Edc522Range.Volts10, 0, Crowbar: false));
 
     public override string ToString() => $"EDC 522 at GPIB {Address}";
 }
