@@ -16,7 +16,7 @@ public enum Agilent66332aCurrentRange
 // most of the 66xxxA "system DC source" family. Error checking and resync come from
 // ScpiInstrumentDriver. Verified on the user's unit (firmware A.01.03, SCPI 1995.0):
 // SENS:CURR:RANG MIN = 20 mA, MAX = 5.1188 A; no SENS:CURR:RANG:AUTO on this firmware.
-public sealed class Agilent66332A : ScpiInstrumentDriver, IPowerSupply, IStreamingInstrument
+public sealed class Agilent66332A : ScpiInstrumentDriver, IPowerSupply, IVoltageSource, IStreamingInstrument
 {
     // Readback at or below this is the low (20 mA) range; the high range reads back ~5.1 A.
     private const double LowRangeCeilingAmps = 0.05;
@@ -69,6 +69,25 @@ public sealed class Agilent66332A : ScpiInstrumentDriver, IPowerSupply, IStreami
             new ReadingValue("voltage", ParseDouble(parts[0]), parts[0]),
             new ReadingValue("current", ParseDouble(parts[1]), parts[1]),
         ]);
+    }
+
+    // ------------------------------------------------------------------ IVoltageSource
+
+    // 20 V / 5 A; the current limit is left as it was set.
+    public double MaxSourceVolts => 20;
+
+    public bool CanSourceNegative => false;
+
+    public async Task SourceVoltsAsync(double volts)
+    {
+        await SetVoltageAsync(ElectricPotential.FromVolts(volts));
+        await SetOutputEnabledAsync(true);
+    }
+
+    public async Task SourceOffAsync()
+    {
+        await SetVoltageAsync(ElectricPotential.FromVolts(0));
+        await SetOutputEnabledAsync(false);
     }
 
     public async Task<Agilent66332aCurrentRange> GetCurrentRangeAsync() =>

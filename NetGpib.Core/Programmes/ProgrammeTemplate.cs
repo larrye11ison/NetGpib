@@ -234,6 +234,7 @@ public static class ProgrammeTemplates
         new Battery.BatteryTestTemplate(),
         new Calibrator.CalibratorCheckTemplate(Calibrator.CalibratorCheckTemplate.Flavour.Voltage),
         new Calibrator.CalibratorCheckTemplate(Calibrator.CalibratorCheckTemplate.Flavour.Current),
+        new MeterComparison.MeterComparisonTemplate(),
     ];
 
     public static ProgrammeTemplate? Find(string? key) => All.FirstOrDefault(t => t.Key == key);

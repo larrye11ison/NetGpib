@@ -5,7 +5,7 @@ A browser-based bench controller for GPIB test equipment. It runs on a Raspberry
 - **Bench:** every instrument on the bus is found and identified automatically. Each gets a control card with a live display, and the cards can be reordered and saved as named layouts.
 - **Live readings:** instruments push readings with service requests (SRQ), so several instruments can stream at once without tying up the bus.
 - **Graph:** readings from any instrument, kept on disk, with CSV and Excel export.
-- **Programmes:** automated tests (battery charge/discharge, voltage standard checks) that run on the server and keep going with the browser closed.
+- **Programmes:** automated tests (battery charge/discharge, voltage standard checks, meter-against-reference comparison) that run on the server and keep going with the browser closed.
 
 ![Bench with an Agilent 66332A and a Keithley 2420 streaming readings](docs/images/bench.png)
 
