@@ -1,0 +1,354 @@
+@page "/adapters"
+@using NetGpib.Core.Discovery
+@inject GpibTransport Transport
+@inject AdapterDiscovery Discovery
+@inject GpibBusScanner Scanner
+@inject ProgrammeRunner Runner
+@implements IDisposable
+@rendermode InteractiveServer
+
+<PageTitle>Adapters · NetGpib</PageTitle>
+
+<div class="page-head">
+    <div class="page-title">
+        <h1>Adapters</h1>
+        <span class="muted">The GPIB adapters on the Pi, one bus each</span>
+    </div>
+</div>
+
+@if (_message is not null)
+{
+    <p class="banner @(_messageIsError ? "banner-error" : "banner-ok")">@_message</p>
+}
+
+<section class="programme-section">
+    <h2 class="section-label">Buses</h2>
+    @if (Transport.Buses.Count == 0)
+    {
+        <div class="empty-state">No buses yet. Find an adapter below and add it.</div>
+    }
+    <div class="programme-list">
+        @foreach (var bus in Transport.Buses)
+        {
+            var b = bus;
+            var instruments = Scanner.KnownInstruments.Where(i => GpibAddress.BusOf(i.Address) == b.Id).ToList();
+            <article class="programme-row">
+                <div class="programme-main">
+                    <span class="programme-name">@b.Name</span>
+                    <span class="badge badge-neutral">bus @b.Id</span>
+                    @StatusBadge(b)
+                    @if (_renaming == b.Id)
+                    {
+                        <form class="input-group" @onsubmit="() => RenameAsync(b)">
+                            <input type="text" @bind="_renameName" @bind:event="oninput" aria-label="New bus name" />
+                            @if (b.Adapter is Ar488Adapter)
+                            {
+                                <label class="hint" title="Writes the name into the AR488 (++id name), so it's known by it everywhere. Only letters, digits, - and _, up to 15. The adapter has to be connected.">
+                                    <input type="checkbox" @bind="_renameStore" /> Store it in the adapter too
+                                </label>
+                            }
+                            <button type="submit" class="btn btn-sm" disabled="@(_busy is not null || string.IsNullOrWhiteSpace(_renameName))">@(_busy == $"rename:{b.Id}" ? "Renaming…" : "Rename")</button>
+                            <button type="button" class="btn btn-sm btn-ghost" @onclick="() => _renaming = null">Cancel</button>
+                        </form>
+                    }
+                    <span class="hint">
+                        @b.Adapter.Model · @Where(b.Options)
+                        @if (b.AdapterDescription is { } description)
+                        {
+                            <br />@description
+                        }
+                        @if (b.Problem is { } problem)
+                        {
+                            <br /><span class="inline-error">@problem</span>
+                        }
+                    </span>
+                    <span class="hint">
+                        @if (instruments.Count == 0)
+                        {
+                            <text>No instruments found on it yet.</text>
+                        }
+                        else
+                        {
+                            @string.Join(" · ", instruments.Select(i => $"GPIB {GpibAddress.PadOf(i.Address)} {i.Nickname ?? i.DisplayName ?? "(unknown)"}"))
+                        }
+                    </span>
+                </div>
+                <div class="row-actions">
+                    <button type="button" class="btn btn-sm" disabled="@(_busy is not null)" @onclick="() => ScanBusAsync(b)"
+                            title="Find the instruments on this bus (only this bus is used)">
+                        @(_busy == $"scan:{b.Id}" ? "Scanning…" : "Scan instruments")
+                    </button>
+                    <button type="button" class="btn btn-sm btn-ghost" disabled="@(_busy is not null)" @onclick="() => StartRename(b)"
+                            title="Change the bus's name (it keeps its number, so its instruments keep their addresses)">Rename</button>
+                    @if (_confirmRemove == b.Id)
+                    {
+                        <button type="button" class="btn btn-sm btn-stop" @onclick="() => Remove(b)">Remove bus @b.Id</button>
+                        <button type="button" class="btn btn-sm btn-ghost" @onclick="() => _confirmRemove = null">Keep</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-sm btn-ghost" disabled="@(_busy is not null)" @onclick="() => _confirmRemove = b.Id"
+                                title="Stop using this adapter. Its instruments' saved settings are kept, and it gets the same bus number if it's added again.">Remove</button>
+                    }
+                </div>
+            </article>
+        }
+    </div>
+</section>
+
+<section class="programme-section">
+    <h2 class="section-label">Find adapters</h2>
+    <p class="hint">
+        Looks for AR488s on serial ports no bus is using (opening one resets it, so ports in use are never
+        touched), and for linux-gpib boards set up in /etc/gpib.conf. The buses above, live readings and
+        running programmes aren't affected.
+    </p>
+    <div class="row-actions">
+        <button type="button" class="btn btn-primary" disabled="@(_busy is not null)" @onclick="FindAsync">
+            @(_busy == "find" ? "Looking…" : "Find adapters")
+        </button>
+        @if (_candidates is not null && _busy is null)
+        {
+            <span class="hint">@(_candidates.Count(c => c.CanAdd) is var n && n == 0 ? "No new adapters." : $"{n} new.")</span>
+        }
+    </div>
+
+    @if (_candidates is { Count: > 0 })
+    {
+        <div class="programme-list adapter-candidates">
+            @foreach (var candidate in _candidates)
+            {
+                var c = candidate;
+                var key = CandidateKey(c);
+                <article class="programme-row">
+                    <div class="programme-main">
+                        <span class="programme-name">@c.Label</span>
+                        @if (c.InBusId is { } busId)
+                        {
+                            <span class="badge badge-neutral">bus @busId</span>
+                        }
+                        else if (c.Kind == GpibBusKinds.LinuxGpib && !c.Present)
+                        {
+                            <span class="badge badge-warn">not plugged in</span>
+                        }
+                        else
+                        {
+                            <span class="badge badge-ok">new</span>
+                        }
+                        <span class="hint">
+                            @(c.StablePort ?? c.Port)
+                            @if (c.Version is not null)
+                            {
+                                <br />@c.Version
+                            }
+                            @if (c.Note is not null)
+                            {
+                                <br />@c.Note
+                            }
+                        </span>
+                    </div>
+                    @if (c.CanAdd)
+                    {
+                        <form class="input-group" @onsubmit="() => Add(c)">
+                            <input type="text" @bind="_busNames[key]" @bind:event="oninput" placeholder="Bus name" aria-label="Bus name" />
+                            @if (c.Kind == GpibBusKinds.Ar488 && c.StoredName is null)
+                            {
+                                <input type="text" @bind="_storeNames[key]" @bind:event="oninput" maxlength="15"
+                                       placeholder="Name to store in it" aria-label="Name to store in the adapter"
+                                       title="Stored in the adapter (++id name), so it's found on whichever USB socket it's in. 1-15 letters, digits, - or _. Leave empty to tie it to this socket." />
+                            }
+                            <button type="submit" class="btn" disabled="@(_busy is not null || string.IsNullOrWhiteSpace(_busNames[key]))">Add as bus</button>
+                        </form>
+                    }
+                </article>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    private IReadOnlyList<AdapterCandidate>? _candidates;
+    private readonly Dictionary<string, string> _busNames = new();
+    private readonly Dictionary<string, string> _storeNames = new();
+    private string? _busy;
+    private int? _confirmRemove;
+    private string? _message;
+    private bool _messageIsError;
+
+    protected override void OnInitialized()
+    {
+        Transport.BusStatusChanged += OnChanged;
+        Transport.BusesChanged += OnChanged;
+    }
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Transport.BusStatusChanged -= OnChanged;
+        Transport.BusesChanged -= OnChanged;
+    }
+
+    private RenderFragment StatusBadge(GpibBus bus) => __builder =>
+    {
+        if (bus.AdapterLost is not null)
+        {
+            <span class="badge badge-bad">Lost: reboot the Pi</span>
+        }
+        else if (bus.Problem is not null)
+        {
+            <span class="badge badge-bad">Offline</span>
+        }
+        else if (bus.LastWorked is { } at)
+        {
+            <span class="badge badge-ok" title="Last answered at @at.ToString("HH:mm:ss")">Working</span>
+        }
+        else
+        {
+            <span class="badge badge-neutral" title="Connects the first time something uses it">Not used yet</span>
+        }
+    };
+
+    private int? _renaming;
+    private string _renameName = "";
+    private bool _renameStore = true;
+
+    private void StartRename(GpibBus bus)
+    {
+        _renaming = bus.Id;
+        _renameName = bus.Name;
+        _renameStore = bus.Adapter is Ar488Adapter;
+        _message = null;
+    }
+
+    private async Task RenameAsync(GpibBus bus)
+    {
+        var old = bus.Name;
+        var store = _renameStore && bus.Adapter is Ar488Adapter;
+        _busy = $"rename:{bus.Id}";
+        _message = null;
+        StateHasChanged();
+        try
+        {
+            await Discovery.RenameAsync(bus.Id, _renameName, store);
+            _renaming = null;
+            Say(store ? $"Renamed {old} to {bus.Name}, and stored the name in the adapter." : $"Renamed {old} to {bus.Name}.", false);
+        }
+        catch (Exception ex)
+        {
+            Say($"Couldn't rename {old}: {ex.Message}", true);
+        }
+        finally
+        {
+            _busy = null;
+        }
+    }
+
+    private static string Where(GpibBusOptions o) =>
+        o.Kind.Trim().ToLowerInvariant() == GpibBusKinds.Ar488
+            ? o.IdName is not null ? $"found by its stored name \"{o.IdName}\"" : $"on {o.Port}"
+            : $"board gpib{o.Board}";
+
+    private static string CandidateKey(AdapterCandidate c) => $"{c.Kind}|{c.Port}|{c.Board}";
+
+    private static string DefaultBusName(AdapterCandidate c) =>
+        c.StoredName ?? (c.Kind == GpibBusKinds.LinuxGpib ? (c.Board == 0 ? "82357B" : $"gpib{c.Board}") : "AR488");
+
+    private async Task ScanBusAsync(GpibBus bus)
+    {
+        _busy = $"scan:{bus.Id}";
+        _message = null;
+        try
+        {
+            var found = await Scanner.ScanBusAsync(bus.Id);
+            Say($"{bus.Name}: {found.Count} {(found.Count == 1 ? "instrument" : "instruments")} found.", false);
+        }
+        catch (Exception ex)
+        {
+            Say($"Couldn't scan {bus.Name}: {ex.Message}", true);
+        }
+        finally
+        {
+            _busy = null;
+        }
+    }
+
+    private async Task FindAsync()
+    {
+        _busy = "find";
+        _message = null;
+        StateHasChanged();
+        try
+        {
+            _candidates = await Discovery.FindAsync();
+            foreach (var c in _candidates.Where(c => c.CanAdd))
+            {
+                var key = CandidateKey(c);
+                _busNames.TryAdd(key, DefaultBusName(c));
+                _storeNames.TryAdd(key, "");
+            }
+        }
+        catch (Exception ex)
+        {
+            Say($"Couldn't look for adapters: {ex.Message}", true);
+        }
+        finally
+        {
+            _busy = null;
+        }
+    }
+
+    private async Task Add(AdapterCandidate c)
+    {
+        var key = CandidateKey(c);
+        _busy = "add";
+        _message = null;
+        StateHasChanged();
+        try
+        {
+            var storeName = _storeNames.GetValueOrDefault(key);
+            var busName = _busNames[key];
+            // A name stored in the adapter is what it's known by: the bus takes it too, unless
+            // the bus was given a name of its own.
+            if (!string.IsNullOrWhiteSpace(storeName) && busName.Trim() == DefaultBusName(c))
+                busName = storeName.Trim();
+            // Storing a name opens the adapter's port, which takes a few seconds.
+            var bus = await Task.Run(() => Discovery.Add(c, busName, string.IsNullOrWhiteSpace(storeName) ? null : storeName));
+            _candidates = _candidates?.Where(x => CandidateKey(x) != key).ToList();
+            Say($"Added {bus.Name} as bus {bus.Id}. Scan it for instruments, then they appear on the bench.", false);
+        }
+        catch (Exception ex)
+        {
+            Say($"Couldn't add it: {ex.Message}", true);
+        }
+        finally
+        {
+            _busy = null;
+        }
+    }
+
+    private void Remove(GpibBus bus)
+    {
+        _confirmRemove = null;
+        if (Runner.Active?.Definition.UsedInstruments().Any(i => GpibAddress.BusOf(i.Address) == bus.Id) == true)
+        {
+            Say($"A running programme uses instruments on {bus.Name}; stop it first.", true);
+            return;
+        }
+        try
+        {
+            Discovery.Remove(bus.Id);
+            Say($"Removed {bus.Name}. It gets bus number {bus.Id} again if it's added back.", false);
+        }
+        catch (Exception ex)
+        {
+            Say($"Couldn't remove {bus.Name}: {ex.Message}", true);
+        }
+    }
+
+    private void Say(string message, bool isError)
+    {
+        _message = message;
+        _messageIsError = isError;
+    }
+}

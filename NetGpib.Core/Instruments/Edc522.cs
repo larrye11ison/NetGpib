@@ -353,7 +353,7 @@ public class Edc522 : InstrumentDriver, IVoltageSource
     // 0 V rather than crowbar: the crowbar string is answered with DATA ERROR.
     public Task SourceOffAsync() => SetAsync(new Edc522Setting(Edc522Range.Volts10, 0, Crowbar: false));
 
-    public override string ToString() => $"EDC 522 at GPIB {Address}";
+    public override string ToString() => $"EDC 522 at {GpibAddress.Label(Address)}";
 }
 
 // A 522 with the 1 V range option (RA-7): a separate instrument type, since nothing on the

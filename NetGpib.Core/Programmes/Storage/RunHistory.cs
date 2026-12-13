@@ -52,7 +52,7 @@ public static class RunHistory
         if (definition is null || template is null)
             return null;
 
-        var run = new ProgrammeRun(stored.Id, definition, template, dir, stored.Started) { Settings = stored.Settings };
+        var run = new ProgrammeRun(stored.Id, definition, template, dir, stored.Started) { Settings = stored.Settings, Instruments = stored.Instruments };
         foreach (var p in stored.Phases)
         {
             var channels = p.Channels.Select((c, i) => new PhaseChannel(c.Key, c.Label, c.Unit, i)).ToList();

@@ -15,13 +15,13 @@
         <h1>Bench</h1>
         @if (_results is not null)
         {
-            <span class="muted">@_results.Count @(_results.Count == 1 ? "instrument" : "instruments") on the bus</span>
+            <span class="muted">@_results.Count @(_results.Count == 1 ? "instrument" : "instruments") @(GpibAddress.MultipleBuses ? "on the buses" : "on the bus")</span>
         }
     </div>
 
     <div class="toolbar">
         <button type="button" class="btn btn-primary" @onclick="ScanAsync" disabled="@_scanning">
-            @(_scanning ? "Scanning…" : "Rescan bus")
+            @(_scanning ? "Scanning…" : GpibAddress.MultipleBuses ? "Rescan buses" : "Rescan bus")
         </button>
 
         <button type="button" class="btn @(View.GraphVisible ? "is-active" : "")" aria-pressed="@(View.GraphVisible ? "true" : "false")"
@@ -139,6 +139,8 @@ else
         try
         {
             _results = await Scanner.ScanAsync();
+            if (Scanner.BusProblems.Count > 0)
+                _scanError = string.Join(" ", Scanner.BusProblems.Select(p => $"Couldn't scan {GpibAddress.BusName(GpibAddress.Of(p.Key, 0))}: {p.Value}"));
 
             foreach (var r in _results)
             {

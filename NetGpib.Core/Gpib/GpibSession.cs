@@ -8,33 +8,26 @@ namespace NetGpib.Core.Gpib;
 // can't be interleaved with another component's query to the same instrument - which would
 // otherwise let that query's reply, or its error, be attributed to the wrong command.
 //
-// Methods are synchronous on purpose: they're blocking native calls, already running on a
+// Methods are synchronous on purpose: they're blocking adapter calls, already running on a
 // thread-pool thread inside ExecuteAsync.
 public sealed class GpibSession
 {
-    private readonly int _ud;
+    private readonly IGpibAdapter _adapter;
+    private readonly int _pad;
 
-    internal GpibSession(int ud, int address)
+    internal GpibSession(IGpibAdapter adapter, int address)
     {
-        _ud = ud;
+        _adapter = adapter;
         Address = address;
+        _pad = GpibAddress.PadOf(address);
     }
 
+    // The instrument's address across all buses (see GpibAddress).
     public int Address { get; }
 
-    public void Write(string data)
-    {
-        var bytes = Encoding.ASCII.GetBytes(data);
-        Check(NativeGpib.ibwrt(_ud, bytes, bytes.Length), "ibwrt");
-    }
+    public void Write(string data) => _adapter.Write(_pad, Encoding.ASCII.GetBytes(data));
 
-    public string Read(int bufferSize = 512)
-    {
-        var buffer = new byte[bufferSize];
-        Check(NativeGpib.ibrd(_ud, buffer, buffer.Length), "ibrd");
-        var count = (int)NativeGpib.ThreadIbcntl();
-        return Encoding.ASCII.GetString(buffer, 0, count).TrimEnd('\r', '\n');
-    }
+    public string Read(int bufferSize = 512) => _adapter.Read(_pad, bufferSize);
 
     public string Query(string command, int bufferSize = 512)
     {
@@ -44,11 +37,7 @@ public sealed class GpibSession
 
     // Serial poll: the device's IEEE 488 status byte, read out-of-band (not through the reply
     // queue), so it can never get out of step with query/response traffic.
-    public byte SerialPoll()
-    {
-        Check(NativeGpib.ibrsp(_ud, out var statusByte), "ibrsp");
-        return statusByte;
-    }
+    public byte SerialPoll() => _adapter.SerialPoll(_pad);
 
     // Selected Device Clear (SDC) - bus-level reset of the device's message exchange: flushes
     // its input buffer and any unread reply. On IEEE 488.2 instruments it does not change
@@ -56,7 +45,7 @@ public sealed class GpibSession
     public void Clear()
     {
         ClearIssued = true;
-        Check(NativeGpib.ibclr(_ud), "ibclr");
+        _adapter.Clear(_pad);
     }
 
     // Set once Clear() has been called in this session, so an instrument that's streaming
@@ -64,23 +53,11 @@ public sealed class GpibSession
     public bool ClearIssued { get; internal set; }
 
     // Group Execute Trigger (GET), addressed to this device only.
-    public void Trigger() => Check(NativeGpib.ibtrg(_ud), "ibtrg");
+    public void Trigger() => _adapter.Trigger(_pad);
 
-    public void SetTimeout(int timeoutCode) => NativeGpib.ibtmo(_ud, timeoutCode);
+    public void SetTimeout(int timeoutCode) => _adapter.SetTimeout(_pad, timeoutCode);
 
     // Whether anything is listening at this address - a quick bus check that doesn't involve
     // the instrument's firmware, so it can't time out on a switched-off one.
-    public bool HasListener()
-    {
-        Check(NativeGpib.ibln(_ud, Address, 0, out short found), "ibln");
-        return found != 0;
-    }
-
-    private void Check(int status, string call)
-    {
-        if ((status & (int)IbSta.Err) == 0)
-            return;
-        var iberr = NativeGpib.ThreadIberr();
-        throw new GpibException($"{call} failed for pad {Address}{GpibException.Explain(iberr)}", iberr);
-    }
+    public bool HasListener() => _adapter.FindListeners([_pad]).Contains(_pad);
 }

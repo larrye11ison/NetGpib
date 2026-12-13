@@ -2,7 +2,7 @@
 @using NetGpib.Core.Gpib
 @inject GpibBusScanner Scanner
 @inject GpibTransport Transport
-@inject InstrumentConfirmationTracker ConfirmationTracker
+@inject InstrumentBook Book
 @inject MeasurementLog Log
 @inject GraphView View
 @inject ProgrammeRunner Runner
@@ -16,7 +16,7 @@
         {
             <span class="drag-handle" title="Drag to reorder" aria-hidden="true">⠿</span>
         }
-        <span class="addr-chip" title="GPIB primary address">GPIB @Address</span>
+        <span class="addr-chip" title="@(GpibAddress.MultipleBuses ? $"GPIB address {GpibAddress.PadOf(Address)} on {GpibAddress.BusName(Address)}" : "GPIB primary address")">@GpibAddress.Label(Address)</span>
 
         <div class="card-title">
             @if (_loading)
@@ -27,9 +27,13 @@
             {
                 <span class="muted">Unknown instrument</span>
             }
+            else if (_discovered!.Nickname is { } nickname)
+            {
+                <strong>@nickname</strong> <span class="muted card-model">@_discovered.DisplayName</span>
+            }
             else
             {
-                <strong>@_discovered!.DisplayName</strong>
+                <strong>@_discovered.DisplayName</strong>
             }
         </div>
 
@@ -48,6 +52,10 @@
             {
                 <CompactReadout State="_live" />
             }
+            @if (!_loading && _discovered?.InstrumentId is not null)
+            {
+                <button type="button" class="icon-btn" title="Rename" aria-label="Rename" @onclick="StartRename">✎</button>
+            }
             @if (AllowCollapse)
             {
                 <a class="icon-btn" href="instrument/@Address" title="Open on its own page" aria-label="Open on its own page">↗</a>
@@ -59,6 +67,11 @@
             }
         </div>
     </header>
+
+    @if (!_loading && _identity != IdentityMode.None)
+    {
+        <div class="identity-panel">@IdentityPanel</div>
+    }
 
     @if (!_loading)
     {
@@ -85,8 +98,13 @@
                                 <option value="@def.Key">@def.DisplayName</option>
                             }
                         </select>
+                        <input type="text" @bind="_newName" @bind:event="oninput" placeholder="Its name (as labelled)" maxlength="40" />
                         <button type="submit" class="btn btn-primary" disabled="@string.IsNullOrEmpty(_selectedAssignment)">Assign</button>
                     </form>
+                    @if (_identityError is not null)
+                    {
+                        <p class="inline-error">@_identityError</p>
+                    }
                 </div>
                 <details class="advanced">
                     <summary>GPIB tools</summary>
@@ -98,31 +116,31 @@
                 @switch (_driver)
                 {
                     case Hp3478A hp:
-                        <Hp3478aControls Driver="hp" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        <Hp3478aControls Driver="hp" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
                         break;
                     case Keithley199 kei:
-                        <Keithley199Controls Driver="kei" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        <Keithley199Controls Driver="kei" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
                         break;
                     case Fluke45 fluke:
-                        <Fluke45Controls Driver="fluke" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        <Fluke45Controls Driver="fluke" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
                         break;
                     case Agilent34401A dmm34401:
-                        <Agilent34401aControls Driver="dmm34401" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        <Agilent34401aControls Driver="dmm34401" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
                         break;
                     case KeithleyDmm kdmm:
-                        <KeithleyDmmControls Driver="kdmm" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        <KeithleyDmmControls Driver="kdmm" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
                         break;
                     case Agilent66332A psu:
-                        <Agilent66332aControls Driver="psu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        <Agilent66332aControls Driver="psu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
                         break;
                     case SorensenDlm dlm:
-                        <SorensenDlmControls Driver="dlm" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        <SorensenDlmControls Driver="dlm" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
                         break;
                     case Keithley2420 smu:
-                        <Keithley2420Controls Driver="smu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        <Keithley2420Controls Driver="smu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
                         break;
                     case Edc522 edc:
-                        <Edc522Controls Driver="edc" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        <Edc522Controls Driver="edc" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
                         break;
                     default:
                         <div class="advanced-body">@BusTools</div>
@@ -156,6 +174,7 @@
     protected override async Task OnInitializedAsync()
     {
         Runner.RunsChanged += OnRunsChanged;
+        Book.Changed += OnBookChanged;
         try
         {
             await RefreshAsync();
@@ -168,17 +187,25 @@
         _loading = false;
     }
 
-    private async Task RefreshAsync()
+    private async Task RefreshAsync() => Apply(await Scanner.ClassifyAsync(Address));
+
+    private void Apply(DiscoveredInstrument found)
     {
-        _discovered = await Scanner.ClassifyAsync(Address);
-        _driver = _discovered.DefinitionKey is { } key
-            ? InstrumentRegistry.FindByKey(key)?.CreateDriver(Transport, Address)
-            : null;
+        var modelChanged = found.DefinitionKey != _discovered?.DefinitionKey || _driver is null;
+        _discovered = found;
+        if (modelChanged)
+        {
+            _driver = found.DefinitionKey is { } key
+                ? InstrumentRegistry.FindByKey(key)?.CreateDriver(Transport, Address)
+                : null;
+        }
+        if (found.InstrumentId is { } id && Book.Find(id) is { } record)
+            _expectedPad = record.Pad;
 
         // List it in the graph's checklist (once it's a known instrument with a control surface).
         if (_driver is not null)
         {
-            Log.NameSource(Address, _discovered.DisplayName ?? $"GPIB {Address}");
+            Log.NameSource(Address, found.Name);
             View.SetPresent(Address, true);
         }
         else
@@ -190,21 +217,77 @@
         if (IsUnassigned)
         {
             <span class="badge badge-neutral">Unassigned</span>
+            return;
         }
-        else if (_discovered!.Status == InstrumentStatus.Identified)
+        var d = _discovered!;
+        switch (d.Match)
         {
-            <span class="badge badge-ok" title="@_discovered.RawIdn">Identified</span>
+            case InstrumentMatch.BySerial:
+                <span class="badge badge-ok" title="Recognised by its serial number, @d.Serial (@d.RawIdn)">Identified</span>
+                break;
+            case InstrumentMatch.Confirmed:
+                <span class="badge badge-ok" title="You confirmed this is @d.Nickname; it stays confirmed until it's no longer found here">Confirmed</span>
+                break;
+            case InstrumentMatch.Likely:
+                <span class="badge badge-warn" title="Probably @d.Nickname: it's a @d.DisplayName at the GPIB address @d.Nickname is expected at. It can't say which one it is, so confirm it (or say which one it is).">
+                    Unconfirmed
+                    <button type="button" class="badge-action" @onclick="ConfirmLikely">Confirm</button>
+                    <button type="button" class="badge-action" @onclick="() => OpenIdentity(IdentityMode.Pick)">Not this one</button>
+                </span>
+                break;
+            case InstrumentMatch.Ambiguous:
+                <span class="badge badge-warn" title="More than one of your instruments of this model is expected at this GPIB address">
+                    Which one?
+                    <button type="button" class="badge-action" @onclick="() => OpenIdentity(IdentityMode.Pick)">Choose</button>
+                </span>
+                break;
+            default:
+                <span class="badge badge-neutral" title="None of your named instruments is expected here. Name it (as labelled on the instrument), or say which one it is.">
+                    Unnamed
+                    <button type="button" class="badge-action badge-action-neutral" @onclick="() => OpenIdentity(IdentityMode.Pick)">Name it</button>
+                </span>
+                break;
         }
-        else if (ConfirmationTracker.IsConfirmed(Address))
+    };
+
+    // Renaming it, or saying which instrument it is (a new one, or one of the named instruments
+    // of this model - e.g. one whose GPIB address was changed on its front panel).
+    private RenderFragment IdentityPanel => __builder =>
+    {
+        var d = _discovered!;
+        if (_identity == IdentityMode.Rename)
         {
-            <span class="badge badge-ok" title="Assigned from a saved mapping; you confirmed it this session">Confirmed</span>
+            <form class="input-group" @onsubmit="RenameAsync">
+                <input type="text" @bind="_newName" @bind:event="oninput" maxlength="40" placeholder="Name, as labelled on the instrument" />
+                <button type="submit" class="btn btn-primary">Rename</button>
+                <button type="button" class="btn" @onclick="CloseIdentity">Cancel</button>
+            </form>
         }
         else
         {
-            <span class="badge badge-warn" title="Assigned from a saved mapping and not verified this session - instruments may have been moved">
-                Unverified
-                <button type="button" class="badge-action" @onclick="Confirm">Confirm</button>
-            </span>
+            var others = d.DefinitionKey is { } key ? Book.OfModel(key).Where(r => r.Id != d.InstrumentId).ToList() : [];
+            <p class="hint">Which @d.DisplayName is this, at @GpibAddress.Label(Address)?</p>
+            @if (others.Count > 0)
+            {
+                <div class="identity-choices">
+                    @foreach (var r in others)
+                    {
+                        <button type="button" class="btn" @onclick="() => ConfirmAs(r.Id)"
+                                title="It's this one: it'll be expected at GPIB @Address % 100 from now on, and confirmed here">
+                            @r.Nickname <span class="muted">(GPIB @r.Pad@(r.Serial is null ? "" : $", serial {r.Serial}"))</span>
+                        </button>
+                    }
+                </div>
+            }
+            <form class="input-group" @onsubmit="NameNewAsync">
+                <input type="text" @bind="_newName" @bind:event="oninput" maxlength="40" placeholder="@(others.Count > 0 ? "Or a new one: its name" : "Its name, as labelled on the instrument")" />
+                <button type="submit" class="btn btn-primary">Name it</button>
+                <button type="button" class="btn" @onclick="CloseIdentity">Cancel</button>
+            </form>
+        }
+        @if (_identityError is not null)
+        {
+            <p class="inline-error">@_identityError</p>
         }
     };
 
@@ -236,6 +319,15 @@
                 <button type="button" class="btn btn-warn" @onclick="DeviceClearAsync">Device clear</button>
                 <span class="hint">@(_clearMessage ?? "Bus-level reset (SDC) if the instrument stops responding.")</span>
             </div>
+            @if (_discovered?.InstrumentId is { } id && Book.Find(id) is { } record)
+            {
+                <form class="bus-row" @onsubmit="RepointAsync">
+                    <label for="pad-@Address">Expected at GPIB</label>
+                    <input id="pad-@Address" type="number" min="@GpibAddress.MinPad" max="@GpibAddress.MaxPad" class="num-short" @bind="_expectedPad" />
+                    <button type="submit" class="btn" disabled="@(_expectedPad == record.Pad)">Change</button>
+                    <span class="hint">@(_repointMessage ?? $"Where NetGpib looks for {record.Nickname} (on any adapter). Change it after changing the address on the instrument.")</span>
+                </form>
+            }
             @if (!IsUnassigned)
             {
                 <form class="bus-row" @onsubmit="ReassignAsync">
@@ -256,10 +348,9 @@
     {
         if (string.IsNullOrEmpty(_selectedAssignment))
             return;
-
-        await Scanner.AssignAsync(Address, _selectedAssignment);
-        await RefreshAsync();
-        ConfirmationTracker.Confirm(Address);
+        var model = InstrumentRegistry.FindByKey(_selectedAssignment)?.Model ?? _selectedAssignment;
+        var name = string.IsNullOrWhiteSpace(_newName) ? Book.FreeNickname($"{model} @{GpibAddress.PadOf(Address)}") : _newName;
+        await IdentityActionAsync(async () => Apply(await Scanner.NameAsync(Address, name, _selectedAssignment)));
         _selectedAssignment = string.Empty;
     }
 
@@ -269,21 +360,98 @@
             return;
 
         _live.SetRunning(false);
-        await Scanner.AssignAsync(Address, _reassignTo);
-        await RefreshAsync();
-        ConfirmationTracker.Confirm(Address);
+        await IdentityActionAsync(async () => Apply(await Scanner.ChangeModelAsync(Address, _reassignTo)));
         _reassignTo = string.Empty;
     }
+
+    private enum IdentityMode { None, Rename, Pick }
+
+    private IdentityMode _identity;
+    private string _newName = "";
+    private string? _identityError;
+    private int _expectedPad;
+    private string? _repointMessage;
+
+    private void StartRename()
+    {
+        OpenIdentity(_identity == IdentityMode.Rename ? IdentityMode.None : IdentityMode.Rename);
+        _newName = _discovered?.Nickname ?? "";
+    }
+
+    private void OpenIdentity(IdentityMode mode)
+    {
+        _identity = mode;
+        _newName = "";
+        _identityError = null;
+    }
+
+    private void CloseIdentity() => OpenIdentity(IdentityMode.None);
+
+    private Task ConfirmLikely() => _discovered?.InstrumentId is { } id ? ConfirmAs(id) : Task.CompletedTask;
+
+    private Task ConfirmAs(Guid id) => IdentityActionAsync(() =>
+    {
+        if (Scanner.Confirm(Address, id) is { } found)
+            Apply(found);
+        return Task.CompletedTask;
+    });
+
+    private Task NameNewAsync() => IdentityActionAsync(async () => Apply(await Scanner.NameAsync(Address, _newName)));
+
+    private Task RenameAsync() => IdentityActionAsync(() =>
+    {
+        if (_discovered?.InstrumentId is { } id)
+            Book.Rename(id, _newName);
+        return Task.CompletedTask;
+    });
+
+    private async Task RepointAsync()
+    {
+        if (_discovered?.InstrumentId is not { } id)
+            return;
+        try
+        {
+            Book.Repoint(id, _expectedPad);
+            _repointMessage = $"Now expected at GPIB {_expectedPad}.";
+        }
+        catch (ArgumentException ex)
+        {
+            _repointMessage = ex.Message;
+        }
+        await Task.CompletedTask;
+    }
+
+    // Book changes come back through OnBookChanged, which matches this address up again.
+    private async Task IdentityActionAsync(Func<Task> action)
+    {
+        try
+        {
+            await action();
+            CloseIdentity();
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            _identityError = ex.Message;
+        }
+    }
+
+    // Another card (or page) named, confirmed or re-pointed an instrument: which one this is may
+    // have changed too. Matched again from what's known, without touching the bus.
+    private void OnBookChanged() => _ = InvokeAsync(() =>
+    {
+        if (!_loading && Scanner.Refresh(Address) is { } found)
+            Apply(found);
+        StateHasChanged();
+    });
 
     private void OnRunsChanged() => _ = InvokeAsync(StateHasChanged);
 
     public void Dispose()
     {
         Runner.RunsChanged -= OnRunsChanged;
+        Book.Changed -= OnBookChanged;
         View.SetPresent(Address, false);
     }
-
-    private void Confirm() => ConfirmationTracker.Confirm(Address);
 
     private async Task ToggleCollapsedAsync()
     {

@@ -2,7 +2,9 @@
 
 A browser-based bench controller for GPIB test equipment. It runs on a Raspberry Pi with a USB–GPIB adapter, and any device on the network can use it through a web browser.
 
-- **Bench:** every instrument on the bus is found and identified automatically. Each gets a control card with a live display, and the cards can be reordered and saved as named layouts.
+- **Bench:** every instrument on every adapter is found and identified automatically. Each gets a control card with a live display, and the cards can be reordered and saved as named layouts.
+- **Named instruments:** each instrument is known by a name you give it (the one on its front-panel label), recognised by its serial number where it reports one, and otherwise by model and GPIB address on any adapter until you confirm it.
+- **Several adapters:** Agilent 82357B (linux-gpib) and AR488 (Arduino) adapters side by side, each its own bus, added and removed from the browser.
 - **Live readings:** instruments push readings with service requests (SRQ), so several instruments can stream at once without tying up the bus.
 - **Graph:** readings from any instrument, kept on disk, with CSV and Excel export.
 - **Programmes:** automated tests (battery charge/discharge, voltage standard checks, meter-against-reference comparison) that run on the server and keep going with the browser closed.
@@ -41,15 +43,72 @@ Instruments are defined in code (`NetGpib.Core/Instruments/InstrumentRegistry.cs
 
 ## Layout
 
-- `NetGpib.Core`: GPIB transport (linux-gpib via P/Invoke), instrument drivers, bus discovery, streaming and programmes.
+- `NetGpib.Core`: GPIB buses (linux-gpib via P/Invoke, AR488 over USB serial), instrument drivers, bus discovery, streaming and programmes.
 - `NetGpib.Web`: Blazor Server UI.
 
 ## Requirements
 
 - .NET 10
-- [linux-gpib](https://linux-gpib.sourceforge.io/) with `libgpib.so` installed and the adapter configured as `gpib0` in `/etc/gpib.conf`. All testing thus far used an Agilent 82357B on a Raspberry Pi 5.
+- At least one GPIB adapter:
+  - [linux-gpib](https://linux-gpib.sourceforge.io/) with `libgpib.so` installed and the adapter configured in `/etc/gpib.conf` (tested with an Agilent 82357B on a Raspberry Pi 5), and/or
+  - an [AR488](https://github.com/Twilight-Logic/AR488) on a USB serial port (tested on an Arduino Uno and a CH340 clone; see [AR488 firmware](#ar488-firmware)).
 
 The app also starts without GPIB hardware (for example on a development PC); it only reports bus errors once something tries to use the bus.
+
+## GPIB buses
+
+Each GPIB adapter on the Pi drives its own bus. The **Adapters** page lists them with their status, scans one bus at a time, and finds and adds new adapters:
+
+- **Finding adapters** looks for AR488s on serial ports that no bus is using, and only on USB serial chips Arduino boards use. Opening an Arduino's port resets it, so ports in use are never touched. It also lists linux-gpib boards from `/etc/gpib.conf` that no bus uses. Buses already in use, live readings and running programmes aren't affected.
+- **An AR488 is best added with a name stored in it** (`++id name`, firmware 0.53 or later). The page can write one when adding the adapter. The bus then finds its adapter on whichever USB socket it's plugged into. This also tells identical boards apart: CH340 clones have no serial number, so two of them share one `/dev/serial/by-id` name. Without a name, the bus is tied to its USB socket (`/dev/serial/by-path/...`).
+- **Renaming a bus** keeps its number. For an AR488 the new name can also be stored in the adapter.
+- **Removing a bus** keeps its instruments' saved settings. The adapter gets the same bus number if it's added again.
+
+The buses are kept in `gpib.json` next to `NetGpib.Web.dll`. The Adapters page writes it; it can also be edited by hand while the app is stopped. It isn't part of the build, so deploying doesn't overwrite it. Without the file there's one bus: linux-gpib board `gpib0` as bus 0.
+
+```json
+{
+  "Gpib": {
+    "Buses": [
+      { "Id": 0, "Name": "82357B", "Kind": "linux-gpib", "Board": 0 },
+      { "Id": 1, "Name": "UTAH", "Kind": "ar488", "IdName": "UTAH" }
+    ],
+    "AdapterIds": { "linux-gpib:0": 0, "ar488:UTAH": 1 }
+  }
+}
+```
+
+- **Kinds:**
+  - `linux-gpib`: a board from `/etc/gpib.conf`, so several 82357Bs are several boards.
+  - `ar488`: an [AR488](https://github.com/Twilight-Logic/AR488), found by `IdName` or on a fixed `Port`. `Baud` defaults to 115200; the app also tries 500000 (see below). The app sets the adapter up itself: controller mode, `++auto 0`, LF + EOI at the end of every command, and EOT after EOI. It works with firmware 0.51 and 0.53.
+- **`AdapterIds`** remembers each adapter's bus number, even after its bus is removed.
+- **Addresses:** an instrument's address in the app is `Id × 100 + GPIB address`. GPIB 25 on bus 1 is `125`, as in `/instrument/125`. Bus 0 keeps plain 1–30, so data saved with one adapter still applies. Never renumber a bus once its instruments are saved anywhere.
+- **Buses run independently:** each has its own lock and SRQ handling. If an adapter is unplugged, only its bus goes offline, and it comes back when the adapter is plugged in again (unless linux-gpib's driver crashed, which needs a reboot). The AR488 can't interrupt the host, so its SRQ line is polled about every 15 ms while anything streams from it.
+- **Unplugging an AR488** is safe at any time: a read that hangs on a vanished USB port is abandoned after a few seconds, and the adapter is found again (by name, on any socket) when it comes back.
+- **Labels** show the adapter model and name with the GPIB address, e.g. `AR488 · UTAH · GPIB 23` or `Agilent 82357B · GPIB 9`.
+
+### AR488 firmware
+
+- **Use 0.53 or later with the EOT fix.** Through 0.55 (including `src-refactored`), the firmware sends the EOT character with `print` instead of `write`, so it arrives as decimal digits (`"10"`) rather than the byte. The app copes with stock firmware, but the fix is a one-line change in `AR488_GPIBbus.cpp` (`dataPort.print(eot_char)` → `dataPort.write(eot_char)`).
+- **500000 baud is worth having.** An ATmega328P at 16 MHz makes 500000 baud exactly, where 115200 is 2.1% off. Build with `AR_SERIAL_SPEED 500000`; the app tries the bus's configured speed first and then the other one, and the Adapters page shows the speed each adapter answered at. Tested on a genuine Uno (16U2 USB chip); CH340 and CP2102 boards should manage it too. Counterfeit PL2303 boards are best avoided.
+- **Speed.** The firmware handles one command per pass of its main loop and has a 64-byte receive buffer, so the app keeps no more than 48 bytes ahead of it (syncing with `++ver`) instead of pausing after every command, and reads replies in chunks. On a Keithley 2700, `*IDN?` takes about 40 ms and a serial poll about 4 ms; live readings run at 11/s at 115200 baud and 13/s at 500000, limited by the meter.
+
+## Instruments and their names
+
+Every instrument gets a name: give it the one on its front-panel label. The name is what the bench card, the graph and run records show, and it stays with the instrument when it's moved to another adapter.
+
+- **Instruments that report a serial number** in `*IDN?` (the Keithley 2700, the Sorensen DLM) are recognised by model and serial number wherever they are, and named after it the first time they're seen. They show as **Identified**.
+- **The rest** (a 34401A reports serial `0`; the 3478A and 199 have no `*IDN?` at all) are recognised by model and the GPIB address they're expected at, on any adapter. This relies on giving each instrument its own GPIB address. Such a match is only likely, so the card shows **Unconfirmed: probably «name»**, with **Confirm** and **Not this one**. A confirmation lasts, across restarts, until the instrument is no longer found there or its adapter goes offline.
+- **Which one?** means more than one instrument of that model is expected at that address; **Unnamed** means none is. Either way you pick one of your instruments of that model, or name a new one.
+- **After changing an instrument's GPIB address,** change where NetGpib expects it: pick it from **Not this one** at its new address, or set **Expected at GPIB** in the card's GPIB section, or use the **Instruments** page.
+
+The **Instruments** page lists every named instrument with its model, serial number, expected address and where it is now. Instruments can be renamed, re-pointed or forgotten there even while they're switched off.
+
+The instruments are kept in `instruments.json`. The first time the app starts without it, it's made from the older `instrument-assignments.json` (one instrument per model and GPIB address, named like `34401A @23`), which is left as it was.
+
+## Programme runs
+
+Each run is saved to its own folder under `runs/` as a `run.db` SQLite database: the programme as it ran, settings, phase results, events and every reading. It also records each instrument the run used: its name, model, serial number, how it was identified (serial number, confirmed or unconfirmed), adapter, GPIB address, and the full `*IDN?` reply, which includes the firmware version. The Excel download lists them on its summary sheet.
 
 ## Build and deploy
 
@@ -59,4 +118,4 @@ dotnet publish NetGpib.Web/NetGpib.Web.csproj -c Release -o publish
 
 Copy `publish/` to the Pi and run `NetGpib.Web.dll` there, for example as a systemd service with `ASPNETCORE_URLS=http://0.0.0.0:5000`.
 
-The app keeps its state next to itself: instrument assignments, bench layouts, programmes, programme runs and the measurements database. These files aren't in the repository, and copying a new `publish/` over an existing install leaves them alone.
+The app keeps its state next to itself: `gpib.json` (adapters), `instruments.json` (named instruments), `bench-layout.json`, `programmes.json`, `runs/` and `measurements.db`. These files aren't in the repository, and copying a new `publish/` over an existing install leaves them alone.

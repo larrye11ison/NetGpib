@@ -66,6 +66,19 @@ else
         <p class="muted run-desc">@run.Definition.Description</p>
     }
 
+    @if (run.Instruments.Count > 0)
+    {
+        <p class="hint run-instruments">
+            Instruments:
+            @foreach (var i in run.Instruments)
+            {
+                <span class="run-instrument" title="@($"{i.Adapter ?? $"bus {i.Bus}"} · GPIB {i.Pad} · identified by {i.IdentifiedBy}{(i.Idn is null ? "" : $" · {i.Idn}")}")">
+                    <strong>@(i.Nickname ?? "unnamed")</strong> @i.Model@(i.Serial is null ? "" : $" s/n {i.Serial}")
+                </span>
+            }
+        </p>
+    }
+
     @foreach (var phase in run.Phases)
     {
         var settings = phase.Description;

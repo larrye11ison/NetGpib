@@ -88,6 +88,9 @@ public sealed class ProgrammeRun
     // Settings as they were worked out when the run started (auto values resolved).
     public IReadOnlyList<LabelledValue> Settings { get; internal set; } = [];
 
+    // The physical instruments it used, as they were when it started.
+    public IReadOnlyList<RunInstrument> Instruments { get; internal set; } = [];
+
     internal RunDatabase? Database { get; set; }
 
     // True for runs started since the app did: their readings were collected here.

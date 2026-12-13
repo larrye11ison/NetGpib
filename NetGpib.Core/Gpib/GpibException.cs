@@ -7,6 +7,12 @@ public sealed class GpibException : Exception
     private const int Edvr = 0;
     private const int Eneb = 7;
     private const int Eabo = 6;
+    private const int Earg = 4;
+
+    // For adapters that aren't linux-gpib, to fail the same way it does.
+    public const int AdapterGone = Edvr;
+    public const int Aborted = Eabo;
+    public const int InvalidArgument = Earg;
 
     public int IbErr { get; }
 

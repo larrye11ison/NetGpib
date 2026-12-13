@@ -27,6 +27,7 @@ public sealed class ProgrammeRunner
     private readonly Func<InstrumentRef, Task<string?>> _checkInstrument;
     private readonly Func<InstrumentRef, IInstrumentDriver> _createDriver;
     private readonly Func<IInstrumentDriver, InstrumentStream?> _streamFor;
+    private readonly Func<InstrumentRef, RunInstrument>? _describe;
     private readonly object _gate = new();
     private readonly List<ProgrammeRun> _runs = new();
     private ProgrammeRun? _active;
@@ -36,12 +37,14 @@ public sealed class ProgrammeRunner
     // the driver a run talks to it through; streamFor gives the instrument's reading stream, for
     // those that push readings (null = read by querying it). ForBus wires them to the GPIB bus.
     public ProgrammeRunner(string runsDirectory, Func<InstrumentRef, Task<string?>> checkInstrument,
-        Func<InstrumentRef, IInstrumentDriver> createDriver, Func<IInstrumentDriver, InstrumentStream?>? streamFor = null)
+        Func<InstrumentRef, IInstrumentDriver> createDriver, Func<IInstrumentDriver, InstrumentStream?>? streamFor = null,
+        Func<InstrumentRef, RunInstrument>? describe = null)
     {
         _runsDirectory = runsDirectory;
         _checkInstrument = checkInstrument;
         _createDriver = createDriver;
         _streamFor = streamFor ?? (_ => null);
+        _describe = describe;
         _runs.AddRange(RunHistory.Load(runsDirectory, message => Console.Error.WriteLine(message)));
     }
 
@@ -52,14 +55,37 @@ public sealed class ProgrammeRunner
             {
                 var expected = instrument.Definition?.DisplayName ?? instrument.DefinitionKey;
                 if (!await transport.CheckListenerAsync(instrument.Address))
-                    return $"Nothing is answering at GPIB {instrument.Address} (expected the {expected}).";
+                    return $"Nothing is answering at {GpibAddress.Label(instrument.Address)} (expected the {expected}).";
                 var found = await scanner.ClassifyAsync(instrument.Address);
                 return found.DefinitionKey == instrument.DefinitionKey
                     ? null
-                    : $"GPIB {instrument.Address} is {found.DisplayName ?? "an unknown instrument"}, but the programme expects the {expected}.";
+                    : $"{GpibAddress.Label(instrument.Address)} is {found.DisplayName ?? "an unknown instrument"}, but the programme expects the {expected}.";
             },
             instrument => instrument.Definition!.CreateDriver(transport, instrument.Address),
-            streams.For);
+            streams.For,
+            instrument => Describe(scanner, instrument));
+
+    // Which physical instrument it is, as the start-up check (ClassifyAsync) just found it.
+    private static RunInstrument Describe(GpibBusScanner scanner, InstrumentRef instrument)
+    {
+        var found = scanner.Known(instrument.Address);
+        var record = found?.InstrumentId is { } id ? scanner.Book.Find(id) : null;
+        return new RunInstrument(
+            found?.Nickname,
+            found?.DisplayName ?? instrument.Definition?.DisplayName ?? instrument.DefinitionKey,
+            found?.Serial ?? record?.Serial,
+            found?.RawIdn,
+            GpibAddress.Adapter(instrument.Address),
+            GpibAddress.BusOf(instrument.Address), GpibAddress.PadOf(instrument.Address), instrument.Address,
+            found?.Match switch
+            {
+                InstrumentMatch.BySerial => "serial number",
+                InstrumentMatch.Confirmed => "confirmed",
+                InstrumentMatch.Likely => "unconfirmed",
+                InstrumentMatch.Ambiguous => "ambiguous",
+                _ => "unnamed",
+            });
+    }
 
     // Raised when a run starts or ends.
     public event Action? RunsChanged;
@@ -130,6 +156,7 @@ public sealed class ProgrammeRunner
             {
                 SamplesInMemory = true,
                 Settings = LabelledValue.FromSettings(template.ProgrammeArgs(snapshot.Settings)),
+                Instruments = _describe is null ? [] : snapshot.UsedInstruments().OrderBy(i => i.Address).Select(_describe).ToList(),
             };
             run.Database = RunDatabase.Create(run.DatabasePath, run);
             lock (_gate)
@@ -161,7 +188,7 @@ public sealed class ProgrammeRunner
             }
             catch (Exception ex)
             {
-                problems.Add($"GPIB {instrument.Address}: {ex.Message}");
+                problems.Add($"{GpibAddress.Label(instrument.Address)}: {ex.Message}");
             }
         }
         return problems;
@@ -291,7 +318,7 @@ public sealed class ProgrammeRunner
             }
             catch (Exception ex)
             {
-                run.Log($"Couldn't stop readings from GPIB {hold.Stream.Address}: {ex.Message}", isError: true);
+                run.Log($"Couldn't stop readings from {GpibAddress.Label(hold.Stream.Address)}: {ex.Message}", isError: true);
             }
         }
 

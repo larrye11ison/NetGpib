@@ -74,7 +74,7 @@ public abstract class InstrumentControls : ComponentBase, IDisposable
     // reading: the one this value came from (its time, so tabs showing the same instrument
     // record it once). raw: what the instrument sent, kept if the value looks like a glitch.
     protected void Plot(InstrumentReading reading, string channel, string unit, double? value, string? raw = null) =>
-        Log.Record(Address, InstrumentName ?? $"GPIB {Address}", channel, unit, reading.Time, value, raw);
+        Log.Record(Address, InstrumentName ?? $"{NetGpib.Core.Gpib.GpibAddress.Label(Address)}", channel, unit, reading.Time, value, raw);
 
     // Run button: the instrument measures continuously and pushes every reading (SRQ), shared
     // with anyone else watching it. onReading runs on the component's dispatcher.

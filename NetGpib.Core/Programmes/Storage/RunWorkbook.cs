@@ -64,6 +64,31 @@ public static class RunWorkbook
                 Pair(ws, ref row, setting.Label, setting);
         }
 
+        if (run.Instruments.Count > 0)
+        {
+            row++;
+            Section(ws, ref row, "Instruments", SectionFill);
+            string[] headers = ["Name", "Model", "Serial number", "Identified by", "Adapter", "GPIB address", "*IDN? reply"];
+            for (var c = 0; c < headers.Length; c++)
+            {
+                ws.Cell(row, c + 1).Value = headers[c];
+                ws.Cell(row, c + 1).Style.Font.Bold = true;
+                ws.Cell(row, c + 1).Style.Fill.BackgroundColor = SubsectionFill;
+            }
+            row++;
+            foreach (var i in run.Instruments)
+            {
+                ws.Cell(row, 1).Value = i.Nickname ?? "(unnamed)";
+                ws.Cell(row, 2).Value = i.Model;
+                ws.Cell(row, 3).Value = i.Serial ?? "";
+                ws.Cell(row, 4).Value = i.IdentifiedBy;
+                ws.Cell(row, 5).Value = i.Adapter ?? $"bus {i.Bus}";
+                ws.Cell(row, 6).Value = i.Pad;
+                ws.Cell(row, 7).Value = i.Idn ?? "";
+                row++;
+            }
+        }
+
         row++;
         Section(ws, ref row, "Results", SectionFill);
         foreach (var phase in run.Phases)
@@ -86,7 +111,7 @@ public static class RunWorkbook
         }
 
         // Wide enough for labels and table cells; long notes spill into the empty cells beside them.
-        var lastColumn = Math.Max(2, run.Phases.SelectMany(p => p.Tables).Select(t => t.Columns.Count).DefaultIfEmpty(0).Max());
+        var lastColumn = Math.Max(run.Instruments.Count > 0 ? 7 : 2, run.Phases.SelectMany(p => p.Tables).Select(t => t.Columns.Count).DefaultIfEmpty(0).Max());
         for (var c = 1; c <= lastColumn; c++)
         {
             ws.Column(c).AdjustToContents();

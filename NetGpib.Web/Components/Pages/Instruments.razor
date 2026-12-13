@@ -1,0 +1,164 @@
+@page "/instruments"
+@using NetGpib.Core.Discovery
+@inject GpibBusScanner Scanner
+@inject InstrumentBook Book
+@implements IDisposable
+@rendermode InteractiveServer
+
+<PageTitle>Instruments · NetGpib</PageTitle>
+
+<div class="page-head">
+    <div class="page-title">
+        <h1>Instruments</h1>
+        <span class="muted">Your instruments, by the names they're labelled with</span>
+    </div>
+    <div class="row-actions">
+        <button type="button" class="btn" disabled="@_scanning" @onclick="ScanAsync">@(_scanning ? "Scanning…" : "Scan all buses")</button>
+    </div>
+</div>
+
+@if (_message is not null)
+{
+    <p class="banner @(_messageIsError ? "banner-error" : "banner-ok")">@_message</p>
+}
+
+<p class="hint">
+    An instrument that reports its serial number is recognised by it, on any adapter. The rest are
+    recognised by model and the GPIB address they're expected at, on any adapter, and are shown as
+    Unconfirmed on the bench until you confirm them. Name instruments, and confirm them, from their
+    cards on the bench.
+</p>
+
+<section class="programme-section">
+    @if (Book.All.Count == 0)
+    {
+        <div class="empty-state">No named instruments yet. Name them from their cards on the bench.</div>
+    }
+    <div class="programme-list">
+        @foreach (var record in Book.All)
+        {
+            var r = record;
+            var here = Scanner.KnownInstruments.FirstOrDefault(i => i.InstrumentId == r.Id);
+            <article class="programme-row">
+                <div class="programme-main">
+                    @if (_renaming == r.Id)
+                    {
+                        <form class="input-group" @onsubmit="() => Rename(r)">
+                            <input type="text" @bind="_name" @bind:event="oninput" maxlength="40" aria-label="New name" />
+                            <button type="submit" class="btn btn-sm">Rename</button>
+                            <button type="button" class="btn btn-sm btn-ghost" @onclick="() => _renaming = null">Cancel</button>
+                        </form>
+                    }
+                    else
+                    {
+                        <span class="programme-name">@r.Nickname</span>
+                    }
+                    <span class="muted">@(r.Definition?.DisplayName ?? r.DefinitionKey)</span>
+                    @if (here is null)
+                    {
+                        <span class="badge badge-neutral">Not found</span>
+                    }
+                    else if (here.IsSure)
+                    {
+                        <a class="badge badge-ok" href="instrument/@here.Address">@GpibAddress.Label(here.Address)</a>
+                    }
+                    else
+                    {
+                        <a class="badge badge-warn" href="instrument/@here.Address" title="Probably this one: confirm it on its card">Unconfirmed · @GpibAddress.Label(here.Address)</a>
+                    }
+                    <span class="hint">
+                        Expected at GPIB @r.Pad@(r.Serial is null ? " · no serial number" : $" · serial {r.Serial}")
+                        @if (r.Confirmed is { } c)
+                        {
+                            <text> · confirmed at @GpibAddress.Label(c.Address) @c.At.LocalDateTime.ToString("d MMM HH:mm")</text>
+                        }
+                    </span>
+                </div>
+                <div class="row-actions">
+                    @if (_repointing == r.Id)
+                    {
+                        <form class="input-group" @onsubmit="() => Repoint(r)">
+                            <input type="number" class="num-short" min="@GpibAddress.MinPad" max="@GpibAddress.MaxPad" @bind="_pad" aria-label="GPIB address" />
+                            <button type="submit" class="btn btn-sm">Change</button>
+                            <button type="button" class="btn btn-sm btn-ghost" @onclick="() => _repointing = null">Cancel</button>
+                        </form>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-sm btn-ghost" @onclick="() => { _repointing = r.Id; _pad = r.Pad; }"
+                                title="Where NetGpib looks for it. Change it after changing the GPIB address on the instrument.">Change address</button>
+                    }
+                    <button type="button" class="btn btn-sm btn-ghost" @onclick="() => { _renaming = r.Id; _name = r.Nickname; }">Rename</button>
+                    @if (_confirmDelete == r.Id)
+                    {
+                        <button type="button" class="btn btn-sm btn-stop" @onclick="() => Delete(r)">Forget @r.Nickname</button>
+                        <button type="button" class="btn btn-sm btn-ghost" @onclick="() => _confirmDelete = null">Keep</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-sm btn-ghost" @onclick="() => _confirmDelete = r.Id"
+                                title="Forget this instrument. Readings and run records made with it are kept.">Forget</button>
+                    }
+                </div>
+            </article>
+        }
+    </div>
+</section>
+
+@code {
+    private Guid? _renaming;
+    private Guid? _repointing;
+    private Guid? _confirmDelete;
+    private string _name = "";
+    private int _pad;
+    private bool _scanning;
+    private string? _message;
+    private bool _messageIsError;
+
+    protected override void OnInitialized() => Book.Changed += OnBookChanged;
+
+    private void OnBookChanged() => _ = InvokeAsync(() =>
+    {
+        foreach (var known in Scanner.KnownInstruments)
+            Scanner.Refresh(known.Address);
+        StateHasChanged();
+    });
+
+    private void Rename(InstrumentRecord r) => Act(() => { Book.Rename(r.Id, _name); _renaming = null; }, null);
+
+    private void Repoint(InstrumentRecord r) =>
+        Act(() => { Book.Repoint(r.Id, _pad); _repointing = null; }, $"{r.Nickname} is now expected at GPIB {_pad}.");
+
+    private void Delete(InstrumentRecord r) => Act(() => { Book.Delete(r.Id); _confirmDelete = null; }, $"Forgot {r.Nickname}.");
+
+    private void Act(Action action, string? done)
+    {
+        try
+        {
+            action();
+            (_message, _messageIsError) = (done, false);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            (_message, _messageIsError) = (ex.Message, true);
+        }
+    }
+
+    private async Task ScanAsync()
+    {
+        _scanning = true;
+        try
+        {
+            await Scanner.ScanAsync();
+            (_message, _messageIsError) = Scanner.BusProblems.Count == 0 ? (null, false)
+                : (string.Join(" ", Scanner.BusProblems.Values), true);
+        }
+        catch (Exception ex)
+        {
+            (_message, _messageIsError) = (ex.Message, true);
+        }
+        _scanning = false;
+    }
+
+    public void Dispose() => Book.Changed -= OnBookChanged;
+}

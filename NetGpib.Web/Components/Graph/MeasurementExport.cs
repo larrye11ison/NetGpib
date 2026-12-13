@@ -330,7 +330,7 @@ public static class MeasurementExport
     {
         var instrument = string.Join(' ', sources.GetValueOrDefault(s.Address, s.Instrument).Split(' ').Take(2));
         var name = new string($"{instrument} {s.Channel}".Select(c => "[]:*?/\\".Contains(c) ? '-' : c).ToArray()).Trim('\'', ' ');
-        return Truncate(name.Length == 0 ? $"GPIB {s.Address}" : name, 31);
+        return Truncate(name.Length == 0 ? $"{NetGpib.Core.Gpib.GpibAddress.Label(s.Address)}" : name, 31);
     }
 
     private static string UniqueName(HashSet<string> used, string name)
