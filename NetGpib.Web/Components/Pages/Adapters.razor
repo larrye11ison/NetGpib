@@ -62,16 +62,28 @@
                             <br /><span class="inline-error">@problem</span>
                         }
                     </span>
-                    <span class="hint">
-                        @if (instruments.Count == 0)
-                        {
-                            <text>No instruments found on it yet.</text>
-                        }
-                        else
-                        {
-                            @string.Join(" · ", instruments.Select(i => $"GPIB {GpibAddress.PadOf(i.Address)} {i.Nickname ?? i.DisplayName ?? "(unknown)"}"))
-                        }
-                    </span>
+                    @if (instruments.Count == 0)
+                    {
+                        <span class="hint">No instruments found on it yet.</span>
+                    }
+                    else
+                    {
+                        @* What the last scan (or a card since) found on this bus. *@
+                        <ul class="bus-instruments">
+                            @foreach (var i in instruments)
+                            {
+                                <li>
+                                    <a class="addr-chip" href="instrument/@i.Address">GPIB @GpibAddress.PadOf(i.Address)</a>
+                                    <strong>@(i.Nickname ?? i.DisplayName ?? "Unknown instrument")</strong>
+                                    @if (i.Nickname is not null)
+                                    {
+                                        <span class="muted">@i.DisplayName</span>
+                                    }
+                                    <span class="hint">@MatchText(i)</span>
+                                </li>
+                            }
+                        </ul>
+                    }
                 </div>
                 <div class="row-actions">
                     <button type="button" class="btn btn-sm" disabled="@(_busy is not null)" @onclick="() => ScanBusAsync(b)"
@@ -326,6 +338,17 @@
             _busy = null;
         }
     }
+
+    private static string MatchText(DiscoveredInstrument i) =>
+        i.Status == InstrumentStatus.Unassigned ? "unknown model"
+        : i.Match switch
+        {
+            InstrumentMatch.BySerial => $"identified · s/n {i.Serial}",
+            InstrumentMatch.Confirmed => "confirmed",
+            InstrumentMatch.Likely => "unconfirmed",
+            InstrumentMatch.Ambiguous => "which one?",
+            _ => "unnamed",
+        };
 
     private void Remove(GpibBus bus)
     {

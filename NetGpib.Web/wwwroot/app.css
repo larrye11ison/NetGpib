@@ -1023,3 +1023,18 @@ input[type=text].num-input { width: 5.5rem; }
 .num-short { width: 4.5rem; }
 .run-instruments { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; }
 .run-instrument strong { color: var(--text); font-weight: 600; }
+
+/* Adapters page: the instruments on each bus. */
+.bus-instruments { flex-basis: 100%; list-style: none; margin: 0.2rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.9rem; }
+.bus-instruments li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.bus-instruments .addr-chip { text-decoration: none; min-width: 4.2rem; text-align: center; }
+
+/* Instruments page: by GPIB address. */
+.addr-table { border-collapse: collapse; width: 100%; max-width: 56rem; font-size: 0.9rem; }
+.addr-table th { text-align: left; font-weight: 600; padding: 0.35rem 0.65rem; border-bottom: 1px solid var(--border-strong); }
+.addr-table td { padding: 0.3rem 0.65rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+.addr-table td.addr { font-family: var(--mono); width: 5rem; }
+.addr-table tr.is-free td { color: var(--faint); }
+.addr-table tr.is-clash td { background: var(--warn-bg); }
+.addr-table .addr-entry + .addr-entry { margin-top: 0.15rem; }
+.view-toggle { display: inline-flex; gap: 0.25rem; }

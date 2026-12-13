@@ -13,6 +13,11 @@
         <span class="muted">Your instruments, by the names they're labelled with</span>
     </div>
     <div class="row-actions">
+        <div class="view-toggle" role="group" aria-label="View">
+            <button type="button" class="btn @(_byAddress ? "" : "is-active")" aria-pressed="@(!_byAddress)" @onclick="() => _byAddress = false">By name</button>
+            <button type="button" class="btn @(_byAddress ? "is-active" : "")" aria-pressed="@_byAddress" @onclick="() => _byAddress = true"
+                    title="Every GPIB address: which named instruments are expected there, and what was seen there">By GPIB address</button>
+        </div>
         <button type="button" class="btn" disabled="@_scanning" @onclick="ScanAsync">@(_scanning ? "Scanning…" : "Scan all buses")</button>
     </div>
 </div>
@@ -29,7 +34,56 @@
     cards on the bench.
 </p>
 
-<section class="programme-section">
+@if (_byAddress)
+{
+    var free = AllPads.Where(p => Book.AtPad(p).Count == 0 && !SeenAt(p).Any()).ToList();
+    <p class="hint">Free GPIB addresses (no named instrument expected there, nothing seen there): <strong>@(free.Count == 0 ? "none" : string.Join(", ", free))</strong></p>
+    <table class="addr-table">
+        <thead>
+            <tr><th>GPIB</th><th>Named instruments expected here</th><th>Seen here by the last scan</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var pad in AllPads)
+            {
+                var named = Book.AtPad(pad);
+                var seen = SeenAt(pad).ToList();
+                <tr class="@(named.Count == 0 && seen.Count == 0 ? "is-free" : "") @(named.Count > 1 ? "is-clash" : "")"
+                    title="@(named.Count > 1 ? "More than one named instrument is expected at this address" : null)">
+                    <td class="addr">@pad</td>
+                    <td>
+                        @if (named.Count == 0)
+                        {
+                            <span>@(seen.Count == 0 ? "free" : "—")</span>
+                        }
+                        @foreach (var r in named)
+                        {
+                            <div class="addr-entry"><strong>@r.Nickname</strong> <span class="muted">@(r.Definition?.DisplayName ?? r.DefinitionKey)</span></div>
+                        }
+                    </td>
+                    <td>
+                        @foreach (var d in seen)
+                        {
+                            <div class="addr-entry">
+                                <a href="instrument/@d.Address">@GpibAddress.Adapter(d.Address)</a>:
+                                @(d.Nickname ?? d.DisplayName ?? "unknown instrument")
+                                @if (d.InstrumentId is not null && !d.IsSure)
+                                {
+                                    <span class="muted"> (unconfirmed)</span>
+                                }
+                                else if (d.InstrumentId is null && d.Match == InstrumentMatch.Unnamed)
+                                {
+                                    <span class="muted"> (unnamed)</span>
+                                }
+                            </div>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+<section class="programme-section" hidden="@_byAddress">
     @if (Book.All.Count == 0)
     {
         <div class="empty-state">No named instruments yet. Name them from their cards on the bench.</div>
@@ -106,6 +160,14 @@
 </section>
 
 @code {
+    private bool _byAddress;
+
+    private static readonly IReadOnlyList<int> AllPads = Enumerable.Range(GpibAddress.MinPad, GpibAddress.MaxPad - GpibAddress.MinPad + 1).ToList();
+
+    // What the last scan found at this GPIB address, on any adapter.
+    private IEnumerable<DiscoveredInstrument> SeenAt(int pad) =>
+        Scanner.KnownInstruments.Where(d => GpibAddress.PadOf(d.Address) == pad);
+
     private Guid? _renaming;
     private Guid? _repointing;
     private Guid? _confirmDelete;
