@@ -11,30 +11,93 @@ public sealed class MeasurementStore : IDisposable
 {
     public const string RetentionKey = "retention_s";
     public const string HideGlitchesKey = "hide_glitches";
-    private const int SchemaVersion = 1;
+    // 2: readings are kept per source (SourceKey: a named instrument, or an address) rather than
+    // per address, so an instrument's history follows it from adapter to adapter.
+    private const int SchemaVersion = 2;
 
     private readonly string _path;
     private readonly SqliteConnection _connection;
     private readonly object _gate = new();
 
-    public MeasurementStore(string path)
+    // sourceFor (address, instrument name) gives the source that readings recorded at an address
+    // before schema 2 belong to.
+    public MeasurementStore(string path, Func<int, string, string>? sourceFor = null)
     {
         _path = path;
         _connection = new SqliteConnection(ConnectionString(path, SqliteOpenMode.ReadWriteCreate));
         _connection.Open();
         Execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
-        Execute($"""
+        Execute("""
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
-            CREATE TABLE IF NOT EXISTS sources (address INTEGER PRIMARY KEY, name TEXT NOT NULL, ord INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS sources (source TEXT PRIMARY KEY, address INTEGER NOT NULL, name TEXT NOT NULL, ord INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS series (
-                id INTEGER PRIMARY KEY, address INTEGER NOT NULL, instrument TEXT NOT NULL, channel TEXT NOT NULL,
+                id INTEGER PRIMARY KEY, source TEXT, address INTEGER NOT NULL, instrument TEXT NOT NULL, channel TEXT NOT NULL,
                 unit TEXT NOT NULL, color INTEGER NOT NULL, ord INTEGER NOT NULL);
             -- t: Unix time (s). v NULL: no number (overload). raw: what the instrument sent, for glitches.
             CREATE TABLE IF NOT EXISTS points (series INTEGER NOT NULL, t REAL NOT NULL, v REAL, glitch INTEGER NOT NULL, raw TEXT);
             CREATE INDEX IF NOT EXISTS points_series_t ON points (series, t);
             CREATE INDEX IF NOT EXISTS points_t ON points (t);
-            PRAGMA user_version = {SchemaVersion};
             """);
+        var seriesHasSource = HasColumn("series", "source");
+        var sourcesHasSource = HasColumn("sources", "source");
+        if (!seriesHasSource || !sourcesHasSource)
+            MigrateToSources(sourceFor ?? ((address, _) => $"a:{address}"), seriesHasSource, sourcesHasSource);
+        Execute($"PRAGMA user_version = {SchemaVersion};");
+    }
+
+    private bool HasColumn(string table, string column)
+    {
+        using var cmd = Command($"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = $c", null, ("$c", column));
+        return Convert.ToInt64(cmd.ExecuteScalar()) > 0;
+    }
+
+    // Schema 1 -> 2: each address's readings go to the source it maps to now (two addresses
+    // can be one instrument, seen on two adapters: their series are merged).
+    private void MigrateToSources(Func<int, string, string> sourceFor, bool seriesHasSource, bool sourcesHasSource)
+    {
+        lock (_gate)
+        {
+            using var tx = _connection.BeginTransaction();
+            if (!seriesHasSource)
+                Execute("ALTER TABLE series ADD COLUMN source TEXT", tx);
+
+            var series = new List<(long Id, int Address, string Instrument, string Channel, string Unit)>();
+            using (var cmd = Command("SELECT id, address, instrument, channel, unit FROM series ORDER BY id", tx))
+            using (var r = cmd.ExecuteReader())
+                while (r.Read())
+                    series.Add((r.GetInt64(0), r.GetInt32(1), r.GetString(2), r.GetString(3), r.GetString(4)));
+
+            var oldSources = new List<(int Address, string Name, int Order)>();
+            if (!sourcesHasSource)
+            {
+                using (var cmd = Command("SELECT address, name, ord FROM sources ORDER BY ord", tx))
+                using (var r = cmd.ExecuteReader())
+                    while (r.Read())
+                        oldSources.Add((r.GetInt32(0), r.GetString(1), r.GetInt32(2)));
+                Execute("""
+                    DROP TABLE sources;
+                    CREATE TABLE sources (source TEXT PRIMARY KEY, address INTEGER NOT NULL, name TEXT NOT NULL, ord INTEGER NOT NULL);
+                    """, tx);
+            }
+
+            var names = oldSources.ToDictionary(s => s.Address, s => s.Name);
+            var kept = new Dictionary<(string, string, string), long>();
+            foreach (var s in series)
+            {
+                var source = sourceFor(s.Address, names.GetValueOrDefault(s.Address, s.Instrument));
+                if (kept.TryGetValue((source, s.Channel, s.Unit), out var keep))
+                {
+                    Execute("UPDATE points SET series = $k WHERE series = $s; DELETE FROM series WHERE id = $s", tx, ("$k", keep), ("$s", s.Id));
+                    continue;
+                }
+                kept[(source, s.Channel, s.Unit)] = s.Id;
+                Execute("UPDATE series SET source = $src WHERE id = $id", tx, ("$src", source), ("$id", s.Id));
+            }
+            foreach (var s in oldSources)
+                Execute("INSERT OR IGNORE INTO sources (source, address, name, ord) VALUES ($s, $a, $n, $o)", tx,
+                    ("$s", sourceFor(s.Address, s.Name)), ("$a", s.Address), ("$n", s.Name), ("$o", s.Order));
+            tx.Commit();
+        }
     }
 
     private static string ConnectionString(string path, SqliteOpenMode mode) =>
@@ -43,13 +106,13 @@ public sealed class MeasurementStore : IDisposable
     // ------------------------------------------------------------------ changes
 
     public abstract record Op;
-    public sealed record AddSeries(long Id, int Address, string Instrument, string Channel, string Unit, int Color, int Order) : Op;
+    public sealed record AddSeries(long Id, string Source, int Address, string Instrument, string Channel, string Unit, int Color, int Order) : Op;
     public sealed record AddPoint(long Series, double Time, double? Value, bool Glitch, string? Raw) : Op;
     public sealed record Unflag(long Series, double Time) : Op;
     public sealed record TrimBefore(double Cutoff) : Op;
     public sealed record ClearAll : Op;
     public sealed record SetSetting(string Key, string? Value) : Op;
-    public sealed record SetSource(int Address, string Name, int Order) : Op;
+    public sealed record SetSource(string Source, int Address, string Name, int Order) : Op;
 
     public void Apply(IReadOnlyList<Op> ops)
     {
@@ -77,8 +140,8 @@ public sealed class MeasurementStore : IDisposable
                         insert.ExecuteNonQuery();
                         break;
                     case AddSeries s:
-                        Execute("INSERT OR REPLACE INTO series (id, address, instrument, channel, unit, color, ord) VALUES ($id, $a, $i, $c, $u, $col, $o)", tx,
-                            ("$id", s.Id), ("$a", s.Address), ("$i", s.Instrument), ("$c", s.Channel), ("$u", s.Unit), ("$col", s.Color), ("$o", s.Order));
+                        Execute("INSERT OR REPLACE INTO series (id, source, address, instrument, channel, unit, color, ord) VALUES ($id, $src, $a, $i, $c, $u, $col, $o)", tx,
+                            ("$id", s.Id), ("$src", s.Source), ("$a", s.Address), ("$i", s.Instrument), ("$c", s.Channel), ("$u", s.Unit), ("$col", s.Color), ("$o", s.Order));
                         break;
                     case Unflag u:
                         Execute("UPDATE points SET glitch = 0, raw = NULL WHERE series = $s AND t = $t", tx, ("$s", u.Series), ("$t", u.Time));
@@ -94,7 +157,7 @@ public sealed class MeasurementStore : IDisposable
                         Execute("INSERT OR REPLACE INTO settings (key, value) VALUES ($k, $v)", tx, ("$k", s.Key), ("$v", s.Value));
                         break;
                     case SetSource s:
-                        Execute("INSERT OR REPLACE INTO sources (address, name, ord) VALUES ($a, $n, $o)", tx, ("$a", s.Address), ("$n", s.Name), ("$o", s.Order));
+                        Execute("INSERT OR REPLACE INTO sources (source, address, name, ord) VALUES ($s, $a, $n, $o)", tx, ("$s", s.Source), ("$a", s.Address), ("$n", s.Name), ("$o", s.Order));
                         break;
                 }
             }
@@ -107,8 +170,8 @@ public sealed class MeasurementStore : IDisposable
     // ------------------------------------------------------------------ loading
 
     public sealed record StoredPoint(double Time, double? Value, bool Glitch, string? Raw);
-    public sealed record StoredSeries(long Id, int Address, string Instrument, string Channel, string Unit, int Color, int Order, List<StoredPoint> Points);
-    public sealed record StoredSource(int Address, string Name, int Order);
+    public sealed record StoredSeries(long Id, string Source, int Address, string Instrument, string Channel, string Unit, int Color, int Order, List<StoredPoint> Points);
+    public sealed record StoredSource(string Source, int Address, string Name, int Order);
     public sealed record Loaded(TimeSpan? Retention, bool HideGlitches, List<StoredSource> Sources, List<StoredSeries> Series);
 
     // Everything, with the newest maxPoints readings of each series.
@@ -128,16 +191,16 @@ public sealed class MeasurementStore : IDisposable
             var hide = settings.GetValueOrDefault(HideGlitchesKey) != "0";
 
             var sources = new List<StoredSource>();
-            using (var cmd = Command("SELECT address, name, ord FROM sources ORDER BY ord"))
+            using (var cmd = Command("SELECT source, address, name, ord FROM sources ORDER BY ord"))
             using (var r = cmd.ExecuteReader())
                 while (r.Read())
-                    sources.Add(new StoredSource(r.GetInt32(0), r.GetString(1), r.GetInt32(2)));
+                    sources.Add(new StoredSource(r.GetString(0), r.GetInt32(1), r.GetString(2), r.GetInt32(3)));
 
             var series = new List<StoredSeries>();
-            using (var cmd = Command("SELECT id, address, instrument, channel, unit, color, ord FROM series ORDER BY ord"))
+            using (var cmd = Command("SELECT id, source, address, instrument, channel, unit, color, ord FROM series ORDER BY ord"))
             using (var r = cmd.ExecuteReader())
                 while (r.Read())
-                    series.Add(new StoredSeries(r.GetInt64(0), r.GetInt32(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetInt32(5), r.GetInt32(6), []));
+                    series.Add(new StoredSeries(r.GetInt64(0), r.IsDBNull(1) ? $"a:{r.GetInt32(2)}" : r.GetString(1), r.GetInt32(2), r.GetString(3), r.GetString(4), r.GetString(5), r.GetInt32(6), r.GetInt32(7), []));
 
             foreach (var s in series)
             {

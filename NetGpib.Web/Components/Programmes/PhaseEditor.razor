@@ -114,12 +114,12 @@
                                     else
                                     {
                                     <td>
-                                        <select value="@(c.Instrument?.Address.ToString() ?? "")" aria-label="Instrument"
+                                        <select value="@(c.Instrument?.Instrument.ToString() ?? "")" aria-label="Instrument"
                                                 @onchange="e => SetAsync(() => SetInstrument(c, e.Value as string))">
                                             <option value="">Choose…</option>
                                             @foreach (var instrument in Instruments.Where(i => i.Definition?.Catalog.Measurements.Count > 0))
                                             {
-                                                <option value="@instrument.Address">@instrument.ShortLabel</option>
+                                                <option value="@instrument.Instrument">@instrument.ShortLabel</option>
                                             }
                                         </select>
                                     </td>
@@ -200,7 +200,7 @@
 
     private void SetInstrument(ChannelBinding c, string? value)
     {
-        c.Instrument = int.TryParse(value, out var address) ? Instruments.FirstOrDefault(i => i.Address == address) : null;
+        c.Instrument = Guid.TryParse(value, out var id) ? Instruments.FirstOrDefault(i => i.Instrument == id) : null;
         var measurements = c.Instrument?.Definition?.Catalog.Measurements ?? [];
         var unit = UnitOf(c);
         // Prefer a measurement in the channel's unit, then one whose unit depends on setup (a DMM).

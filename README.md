@@ -104,6 +104,14 @@ Every instrument gets a name: give it the one on its front-panel label. The name
 
 The **Instruments** page lists every named instrument with its model, serial number, expected address and where it is now. Instruments can be renamed, re-pointed or forgotten there even while they're switched off.
 
+Everything follows the name rather than the address:
+
+- **Programmes** choose instruments by name. When one starts, each instrument is looked for where it was last seen, then at its expected GPIB address on every adapter. An instrument that's only Unconfirmed stops the start, with a button to confirm it there and then.
+- **Bench cards** keep their place and collapsed state when an instrument moves to another adapter.
+- **Recorded readings** are kept per instrument, so the graph continues the same line after a move. The CSV and Excel downloads give each reading's instrument name, model and where it was (adapter and GPIB address).
+
+Programmes, bench layouts and readings saved by address before instruments had names are switched over the first time the app starts (the old `programmes.json` is kept as `programmes.by-address.json`).
+
 The instruments are kept in `instruments.json`. The first time the app starts without it, it's made from the older `instrument-assignments.json` (one instrument per model and GPIB address, named like `34401A @23`), which is left as it was.
 
 ## Programme runs

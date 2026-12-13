@@ -113,8 +113,11 @@ public sealed class ProgrammeRun
         get { lock (_gate) return _phases.LastOrDefault(p => p.Outcome == PhaseOutcome.Running); }
     }
 
+    // Where its instruments were found when it started.
+    internal IReadOnlySet<int> UsedAddresses { get; init; } = new HashSet<int>();
+
     public bool UsesAddress(int address) =>
-        State == RunState.Running && Definition.UsedInstruments().Any(i => i.Address == address);
+        State == RunState.Running && UsedAddresses.Contains(address);
 
     public void Stop() => _stop.Cancel();
 

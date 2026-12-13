@@ -5,7 +5,8 @@ namespace NetGpib.Web.Components.Graph;
 // second tab or a restart of the service (a deploy) keeps the history.
 //
 // A series is one (instrument, channel, unit) - e.g. "66332A · Current · A". Changing a meter's
-// function starts a new series rather than mixing volts and ohms on one line.
+// function starts a new series rather than mixing volts and ohms on one line. The instrument is
+// its SourceKey: the named instrument (wherever it is), or the address of one with no name.
 //
 // Readings are recorded by the instrument cards while their readback runs; when several tabs
 // show the same instrument each reading arrives once per tab, and only the first is kept
@@ -43,10 +44,10 @@ public sealed class MeasurementLog : IDisposable
         var loaded = store.Load(MaxPointsPerSeries);
         HideGlitches = loaded.HideGlitches;
         foreach (var source in loaded.Sources)
-            _sources.Add(new GraphSource(source.Address) { Name = source.Name, Order = source.Order });
+            _sources.Add(new GraphSource(source.Source) { Address = source.Address, Name = source.Name, Order = source.Order });
         foreach (var s in loaded.Series)
         {
-            var series = new GraphSeries(s.Id, s.Address, s.Instrument, s.Channel, s.Unit, s.Color, s.Order);
+            var series = new GraphSeries(s.Id, s.Source, s.Address, s.Instrument, s.Channel, s.Unit, s.Color, s.Order);
             foreach (var p in s.Points)
                 series.Load(p.Time, p.Value, p.Glitch, p.Raw, GlitchesKept);
             _series.Add(series);
@@ -77,47 +78,51 @@ public sealed class MeasurementLog : IDisposable
         get { lock (_gate) return _series.OrderBy(s => s.Order).ToList(); }
     }
 
-    public IReadOnlyList<GraphSeries> SeriesFor(int address)
+    public IReadOnlyList<GraphSeries> SeriesFor(string source)
     {
-        lock (_gate) return _series.Where(s => s.Address == address).ToList();
+        lock (_gate) return _series.Where(s => s.Source == source).ToList();
     }
 
-    // An instrument card appeared: remember its name, so it can be listed before it has readings.
-    public void NameSource(int address, string name)
+    // An instrument card appeared (or its instrument was renamed or moved): remember its name and
+    // where it is, so it can be listed before it has readings.
+    public void NameSource(string source, int address, string name)
     {
         lock (_gate)
         {
-            var existing = _sources.FirstOrDefault(s => s.Address == address);
-            if (existing is not null && existing.Name == name)
+            var existing = _sources.FirstOrDefault(s => s.Source == source);
+            if (existing is not null && existing.Name == name && existing.Address == address)
                 return;
             if (existing is not null)
+            {
                 existing.Name = name;
+                existing.Address = address;
+            }
             else
             {
-                existing = new GraphSource(address) { Name = name, Order = _sources.Count == 0 ? 0 : _sources.Max(s => s.Order) + 1 };
+                existing = new GraphSource(source) { Address = address, Name = name, Order = _sources.Count == 0 ? 0 : _sources.Max(s => s.Order) + 1 };
                 _sources.Add(existing);
             }
-            _pending.Add(new MeasurementStore.SetSource(address, name, existing.Order));
+            _pending.Add(new MeasurementStore.SetSource(source, address, name, existing.Order));
         }
         StructureChanged?.Invoke();
     }
 
     // value null = no number for this reading (overload, under-range): drawn as a gap. raw is
     // what the instrument sent, kept for glitches.
-    public void Record(int address, string instrument, string channel, string unit, DateTimeOffset time, double? value, string? raw = null)
+    public void Record(string source, int address, string instrument, string channel, string unit, DateTimeOffset time, double? value, string? raw = null)
     {
         var t = time.ToUnixTimeMilliseconds() / 1000.0;
         var created = false;
         var revised = false;
         lock (_gate)
         {
-            var series = _series.FirstOrDefault(s => s.Address == address && s.Channel == channel && s.Unit == unit);
+            var series = _series.FirstOrDefault(s => s.Source == source && s.Channel == channel && s.Unit == unit);
             if (series is null)
             {
-                series = new GraphSeries(_nextSeriesId++, address, instrument, channel, unit, _nextColor++,
+                series = new GraphSeries(_nextSeriesId++, source, address, instrument, channel, unit, _nextColor++,
                     _series.Count == 0 ? 0 : _series.Max(s => s.Order) + 1);
                 _series.Add(series);
-                _pending.Add(new MeasurementStore.AddSeries(series.Id, address, instrument, channel, unit, series.Color, series.Order));
+                _pending.Add(new MeasurementStore.AddSeries(series.Id, source, address, instrument, channel, unit, series.Color, series.Order));
                 created = true;
             }
 
@@ -215,9 +220,12 @@ public sealed class MeasurementLog : IDisposable
     }
 }
 
-public sealed class GraphSource(int address)
+public sealed class GraphSource(string source)
 {
-    public int Address { get; } = address;
+    public string Source { get; } = source;
+
+    // Where it was last seen (bus x 100 + GPIB address).
+    public int Address { get; set; }
     public required string Name { get; set; }
     public int Order { get; init; }
 }
@@ -225,7 +233,7 @@ public sealed class GraphSource(int address)
 // A reading marked as a glitch: when, the value, and what the instrument sent.
 public sealed record Glitch(double Time, double Value, string? Raw);
 
-public sealed class GraphSeries(long id, int address, string instrument, string channel, string unit, int color, int order)
+public sealed class GraphSeries(long id, string source, int address, string instrument, string channel, string unit, int color, int order)
 {
     // Append-only lists with a moving head, so trimming the oldest points and copying the
     // newest ones are both cheap; the dead prefix is compacted away now and then. Values are
@@ -238,13 +246,16 @@ public sealed class GraphSeries(long id, int address, string instrument, string 
     private int _head;
 
     public long Id { get; } = id;
+    public string Source { get; } = source;
+
+    // Where the instrument was when the series started.
     public int Address { get; } = address;
     public string Instrument { get; } = instrument;
     public string Channel { get; } = channel;
     public string Unit { get; } = unit;
     public int Color { get; } = color;
     public int Order { get; } = order;
-    public string Key { get; } = $"{address}|{channel}|{unit}";
+    public string Key { get; } = $"{source}|{channel}|{unit}";
 
     // Total ever appended; the sequence number of the newest point.
     public long TotalAppended { get; private set; }

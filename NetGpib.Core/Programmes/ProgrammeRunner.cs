@@ -8,10 +8,23 @@ using NetGpib.Core.Programmes.Storage;
 
 namespace NetGpib.Core.Programmes;
 
-public sealed class ProgrammeStartException(IReadOnlyList<string> problems)
+public sealed class ProgrammeStartException(IReadOnlyList<string> problems, IReadOnlyList<StartConfirmation>? confirmations = null)
     : Exception(string.Join(" ", problems))
 {
     public IReadOnlyList<string> Problems { get; } = problems;
+
+    // Instruments that are only likely to be the ones the programme uses: confirming them (with
+    // GpibBusScanner.Confirm) lets it start.
+    public IReadOnlyList<StartConfirmation> Confirmations { get; } = confirmations ?? [];
+}
+
+// "The instrument at Address is Instrument", for the user to confirm before a programme starts.
+public sealed record StartConfirmation(int Address, Guid Instrument, string Label);
+
+// Where a programme's instrument is now (Address), or why it can't be used.
+public sealed record InstrumentLocation(int? Address, string? ProblemText, StartConfirmation? Confirmation)
+{
+    public static InstrumentLocation Problem(string text) => new(null, text, null);
 }
 
 // Runs programmes in the background, one at a time (they'd fight over shared instruments
@@ -24,24 +37,25 @@ public sealed class ProgrammeRunner
     private const int MaxConsecutiveFailures = 5;
 
     private readonly string _runsDirectory;
-    private readonly Func<InstrumentRef, Task<string?>> _checkInstrument;
-    private readonly Func<InstrumentRef, IInstrumentDriver> _createDriver;
+    private readonly Func<InstrumentRef, Task<InstrumentLocation>> _locate;
+    private readonly Func<InstrumentRef, int, IInstrumentDriver> _createDriver;
     private readonly Func<IInstrumentDriver, InstrumentStream?> _streamFor;
-    private readonly Func<InstrumentRef, RunInstrument>? _describe;
+    private readonly Func<InstrumentRef, int, RunInstrument>? _describe;
     private readonly object _gate = new();
     private readonly List<ProgrammeRun> _runs = new();
     private ProgrammeRun? _active;
     private bool _starting;
 
-    // checkInstrument returns why an instrument can't be used (null = fine); createDriver makes
-    // the driver a run talks to it through; streamFor gives the instrument's reading stream, for
-    // those that push readings (null = read by querying it). ForBus wires them to the GPIB bus.
-    public ProgrammeRunner(string runsDirectory, Func<InstrumentRef, Task<string?>> checkInstrument,
-        Func<InstrumentRef, IInstrumentDriver> createDriver, Func<IInstrumentDriver, InstrumentStream?>? streamFor = null,
-        Func<InstrumentRef, RunInstrument>? describe = null)
+    // locate finds where an instrument is now (or why it can't be used); createDriver makes the
+    // driver a run talks to it through, at that address; streamFor gives the instrument's reading
+    // stream, for those that push readings (null = read by querying it); describe says which
+    // physical instrument it is, for the run's record. ForBus wires them to the GPIB buses.
+    public ProgrammeRunner(string runsDirectory, Func<InstrumentRef, Task<InstrumentLocation>> locate,
+        Func<InstrumentRef, int, IInstrumentDriver> createDriver, Func<IInstrumentDriver, InstrumentStream?>? streamFor = null,
+        Func<InstrumentRef, int, RunInstrument>? describe = null)
     {
         _runsDirectory = runsDirectory;
-        _checkInstrument = checkInstrument;
+        _locate = locate;
         _createDriver = createDriver;
         _streamFor = streamFor ?? (_ => null);
         _describe = describe;
@@ -51,32 +65,73 @@ public sealed class ProgrammeRunner
     public static ProgrammeRunner ForBus(GpibTransport transport, GpibBusScanner scanner, InstrumentStreams streams,
         string runsDirectory) =>
         new(runsDirectory,
-            async instrument =>
-            {
-                var expected = instrument.Definition?.DisplayName ?? instrument.DefinitionKey;
-                if (!await transport.CheckListenerAsync(instrument.Address))
-                    return $"Nothing is answering at {GpibAddress.Label(instrument.Address)} (expected the {expected}).";
-                var found = await scanner.ClassifyAsync(instrument.Address);
-                return found.DefinitionKey == instrument.DefinitionKey
-                    ? null
-                    : $"{GpibAddress.Label(instrument.Address)} is {found.DisplayName ?? "an unknown instrument"}, but the programme expects the {expected}.";
-            },
-            instrument => instrument.Definition!.CreateDriver(transport, instrument.Address),
+            instrument => LocateAsync(transport, scanner, instrument),
+            (instrument, address) => instrument.Definition!.CreateDriver(transport, address),
             streams.For,
-            instrument => Describe(scanner, instrument));
+            (instrument, address) => Describe(scanner, instrument, address));
+
+    // Where the named instrument is now: where it was last found (or confirmed), or else at the
+    // GPIB address it's expected at, on any adapter. Only an instrument that's known for sure
+    // (by serial number, or confirmed by the user) is used: a likely match has to be confirmed.
+    private static async Task<InstrumentLocation> LocateAsync(GpibTransport transport, GpibBusScanner scanner, InstrumentRef instrument)
+    {
+        var id = instrument.Instrument;
+        var record = scanner.Book.Find(id);
+        if (record is null)
+            return InstrumentLocation.Problem($"The programme uses an instrument that has been forgotten ({instrument.ShortLabel}). Choose another one in the programme.");
+        if (record.DefinitionKey != instrument.DefinitionKey)
+            return InstrumentLocation.Problem($"{record.Nickname} is now a {record.Definition?.DisplayName ?? record.DefinitionKey}, but the programme uses it as a {instrument.Definition?.DisplayName ?? instrument.DefinitionKey}.");
+        var name = $"{record.Nickname} ({record.Definition?.DisplayName ?? record.DefinitionKey})";
+
+        static bool Is(DiscoveredInstrument d, Guid id) => d.InstrumentId == id || d.Candidates.Contains(id);
+        var places = scanner.KnownInstruments.Where(d => Is(d, id)).Select(d => d.Address).ToList();
+        if (record.Confirmed is { } confirmed && !places.Contains(confirmed.Address))
+            places.Insert(0, confirmed.Address);
+        if (places.Count == 0)
+            places = transport.Buses.Select(b => GpibAddress.Of(b.Id, record.Pad)).ToList();
+
+        var found = new List<DiscoveredInstrument>();
+        string? lastError = null;
+        foreach (var address in places.Distinct())
+        {
+            try
+            {
+                if (!await transport.CheckListenerAsync(address))
+                    continue;
+                var d = await scanner.ClassifyAsync(address);
+                if (Is(d, id))
+                    found.Add(d);
+            }
+            catch (Exception ex) when (ex is GpibException or GpibBusUnavailableException or InvalidOperationException or ObjectDisposedException)
+            {
+                lastError = ex.Message;
+            }
+        }
+
+        if (found.FirstOrDefault(d => d.IsSure && d.InstrumentId == id) is { } sure)
+            return new InstrumentLocation(sure.Address, null, null);
+        if (found.FirstOrDefault() is { } maybe)
+        {
+            var where = GpibAddress.Label(maybe.Address);
+            return maybe.Match == InstrumentMatch.Ambiguous
+                ? new InstrumentLocation(null, $"Several of your instruments could be the {maybe.DisplayName} at {where}: say which one it is.", new StartConfirmation(maybe.Address, id, $"It's {record.Nickname}"))
+                : new InstrumentLocation(null, $"The {maybe.DisplayName} at {where} is probably {record.Nickname}, but it can't say so itself: confirm it.", new StartConfirmation(maybe.Address, id, $"Yes, it's {record.Nickname}"));
+        }
+        return InstrumentLocation.Problem($"{name} wasn't found: nothing answers as it at GPIB {record.Pad} on any adapter{(lastError is null ? "" : $" ({lastError})")}.");
+    }
 
     // Which physical instrument it is, as the start-up check (ClassifyAsync) just found it.
-    private static RunInstrument Describe(GpibBusScanner scanner, InstrumentRef instrument)
+    private static RunInstrument Describe(GpibBusScanner scanner, InstrumentRef instrument, int address)
     {
-        var found = scanner.Known(instrument.Address);
-        var record = found?.InstrumentId is { } id ? scanner.Book.Find(id) : null;
+        var found = scanner.Known(address);
+        var record = scanner.Book.Find(instrument.Instrument);
         return new RunInstrument(
-            found?.Nickname,
+            record?.Nickname ?? found?.Nickname,
             found?.DisplayName ?? instrument.Definition?.DisplayName ?? instrument.DefinitionKey,
             found?.Serial ?? record?.Serial,
             found?.RawIdn,
-            GpibAddress.Adapter(instrument.Address),
-            GpibAddress.BusOf(instrument.Address), GpibAddress.PadOf(instrument.Address), instrument.Address,
+            GpibAddress.Adapter(address),
+            GpibAddress.BusOf(address), GpibAddress.PadOf(address), address,
             found?.Match switch
             {
                 InstrumentMatch.BySerial => "serial number",
@@ -139,14 +194,16 @@ public sealed class ProgrammeRunner
         try
         {
             var problems = ProgrammeValidator.Validate(snapshot).ToList();
+            var located = new Dictionary<Guid, int>();
+            var confirmations = new List<StartConfirmation>();
             if (problems.Count == 0)
-                problems.AddRange(await CheckInstrumentsAsync(snapshot));
+                problems.AddRange(await LocateInstrumentsAsync(snapshot, located, confirmations));
             if (problems.Count > 0)
-                throw new ProgrammeStartException(problems);
+                throw new ProgrammeStartException(problems, confirmations);
 
             var template = ProgrammeTemplates.Find(snapshot.TemplateKey)!;
-            var drivers = snapshot.UsedInstruments()
-                .ToDictionary(i => i.Address, _createDriver);
+            var used = snapshot.UsedInstruments().DistinctBy(i => i.Instrument).ToList();
+            var drivers = used.ToDictionary(i => i.Instrument, i => _createDriver(i, located[i.Instrument]));
 
             var started = DateTimeOffset.Now;
             var directory = Path.Combine(_runsDirectory, $"{started:yyyy-MM-dd HHmmss} {FileSafe(snapshot.Name)}");
@@ -156,7 +213,8 @@ public sealed class ProgrammeRunner
             {
                 SamplesInMemory = true,
                 Settings = LabelledValue.FromSettings(template.ProgrammeArgs(snapshot.Settings)),
-                Instruments = _describe is null ? [] : snapshot.UsedInstruments().OrderBy(i => i.Address).Select(_describe).ToList(),
+                Instruments = _describe is null ? [] : used.OrderBy(i => located[i.Instrument]).Select(i => _describe(i, located[i.Instrument])).ToList(),
+                UsedAddresses = located.Values.ToHashSet(),
             };
             run.Database = RunDatabase.Create(run.DatabasePath, run);
             lock (_gate)
@@ -175,31 +233,43 @@ public sealed class ProgrammeRunner
         }
     }
 
-    // Everything the programme uses must be answering, and be what the programme expects.
-    private async Task<List<string>> CheckInstrumentsAsync(ProgrammeDefinition programme)
+    // Everything the programme uses must be found, and known for sure to be that instrument.
+    private async Task<List<string>> LocateInstrumentsAsync(ProgrammeDefinition programme, Dictionary<Guid, int> located,
+        List<StartConfirmation> confirmations)
     {
         var problems = new List<string>();
-        foreach (var instrument in programme.UsedInstruments().OrderBy(i => i.Address))
+        foreach (var instrument in programme.UsedInstruments().DistinctBy(i => i.Instrument).OrderBy(i => i.ShortLabel, StringComparer.OrdinalIgnoreCase))
         {
             try
             {
-                if (await _checkInstrument(instrument) is { } problem)
-                    problems.Add(problem);
+                var location = await _locate(instrument);
+                if (location.Address is { } address && location.ProblemText is null)
+                {
+                    if (located.ContainsValue(address))
+                        problems.Add($"{instrument.ShortLabel} is at {GpibAddress.Label(address)}, where another of the programme's instruments is too.");
+                    located[instrument.Instrument] = address;
+                }
+                else
+                {
+                    problems.Add(location.ProblemText ?? $"{instrument.ShortLabel} wasn't found.");
+                    if (location.Confirmation is { } confirmation)
+                        confirmations.Add(confirmation);
+                }
             }
             catch (Exception ex)
             {
-                problems.Add($"{GpibAddress.Label(instrument.Address)}: {ex.Message}");
+                problems.Add($"{instrument.ShortLabel}: {ex.Message}");
             }
         }
         return problems;
     }
 
-    private async Task ExecuteAsync(ProgrammeRun run, Dictionary<int, IInstrumentDriver> drivers)
+    private async Task ExecuteAsync(ProgrammeRun run, Dictionary<Guid, IInstrumentDriver> drivers)
     {
         var programme = run.Definition;
         var template = run.Template;
         IInstrumentDriver? Role(string key) =>
-            programme.Roles.GetValueOrDefault(key) is { } r ? drivers.GetValueOrDefault(r.Address) : null;
+            programme.Roles.GetValueOrDefault(key) is { } r ? drivers.GetValueOrDefault(r.Instrument) : null;
 
         PhaseRecord? current = null;
         var final = RunState.Completed;
@@ -210,23 +280,23 @@ public sealed class ProgrammeRunner
 
         // Instruments that push readings are kept in triggered mode for the whole run: each
         // sample triggers them all at once and collects the readings as they arrive.
-        var streams = new Dictionary<int, InstrumentStream>();
+        var streams = new Dictionary<Guid, InstrumentStream>();
         var holds = new List<InstrumentStream.Lease>();
         try
         {
             foreach (var instrument in programme.UsedInstruments())
                 if (instrument.Definition?.Catalog.Prepare is { } prepare)
-                    await prepare(drivers[instrument.Address]);
+                    await prepare(drivers[instrument.Instrument]);
 
             var measured = programme.Phases.Where(p => p.Enabled)
                 .SelectMany(p => p.Channels)
                 .Where(c => c.Instrument is not null)
-                .Select(c => c.Instrument!.Address)
+                .Select(c => c.Instrument!.Instrument)
                 .ToHashSet();
-            foreach (var (address, driver) in drivers.Where(d => measured.Contains(d.Key)))
+            foreach (var (instrumentId, driver) in drivers.Where(d => measured.Contains(d.Key)))
                 if (_streamFor(driver) is { } stream)
                 {
-                    streams[address] = stream;
+                    streams[instrumentId] = stream;
                     holds.Add(stream.Hold());
                 }
 
@@ -242,9 +312,9 @@ public sealed class ProgrammeRunner
                 var channels = phase.Channels.Select((binding, i) => new ActiveChannel(
                     binding,
                     new PhaseChannel(binding.Key, ChannelLabel(template, binding), ChannelUnit(template, binding), i),
-                    drivers[binding.Instrument!.Address],
+                    drivers[binding.Instrument!.Instrument],
                     binding.Instrument.Definition!.Catalog.FindMeasurement(binding.MeasurementKey)!,
-                    streams.GetValueOrDefault(binding.Instrument.Address))).ToList();
+                    streams.GetValueOrDefault(binding.Instrument.Instrument))).ToList();
 
                 var description = type.Summarize(settings);
                 current = run.AddPhase(new PhaseRecord(index, name, type.Key, type.DisplayName, description,
@@ -263,7 +333,7 @@ public sealed class ProgrammeRunner
                         var args = command.Arguments(step.Arguments);
                         var detail = command.Parameters.Count > 0 ? $" - {args.Describe()}" : "";
                         run.Log($"{step.Instrument?.ShortLabel ?? "Programme"}: {command.Label}{detail}.");
-                        await command.Execute(step.Instrument is { } i ? drivers[i.Address] : null!, args, scope.Token);
+                        await command.Execute(step.Instrument is { } i ? drivers[i.Instrument] : null!, args, scope.Token);
                     }
 
                     context.StartClock();

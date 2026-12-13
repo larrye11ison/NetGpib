@@ -14,18 +14,7 @@
     </div>
 </div>
 
-@if (_error.Count > 0)
-{
-    <div class="banner banner-error">
-        <strong>Couldn't start:</strong>
-        <ul class="problem-list">
-            @foreach (var p in _error)
-            {
-                <li>@p</li>
-            }
-        </ul>
-    </div>
-}
+<StartProblems Problems="_error" Confirmations="_confirmations" Busy="_starting" OnAllConfirmed="RetryAsync" />
 
 @if (Runner.Active is { } active)
 {
@@ -83,7 +72,7 @@
                         }
                         <span class="hint">
                             @string.Join(" → ", p.Phases.Where(ph => ph.Enabled).Select(ph => ph.Name))
-                            · @string.Join(", ", p.UsedInstruments().OrderBy(i => i.Address).Select(i => i.ShortLabel))
+                            · @string.Join(", ", p.UsedInstruments().Select(i => i.ShortLabel).Distinct().Order(StringComparer.OrdinalIgnoreCase))
                             · saved @p.Modified.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
                         </span>
                     </div>
@@ -145,6 +134,10 @@
 @code {
     private IReadOnlyList<ProgrammeDefinition> _saved = [];
     private IReadOnlyList<string> _error = [];
+    private IReadOnlyList<StartConfirmation> _confirmations = [];
+    private ProgrammeDefinition? _lastStarted;
+
+    private Task RetryAsync() => _lastStarted is { } p ? StartAsync(p) : Task.CompletedTask;
     private Guid? _confirmDelete;
     private bool _starting;
     private Guid? _launching;
@@ -220,6 +213,8 @@
     {
         _starting = true;
         _error = [];
+        _confirmations = [];
+        _lastStarted = p;
         try
         {
             var run = await Runner.StartAsync(p);
@@ -229,6 +224,7 @@
         catch (ProgrammeStartException ex)
         {
             _error = ex.Problems.Select(m => $"{p.Name}: {m}").ToList();
+            _confirmations = ex.Confirmations;
         }
         catch (Exception ex)
         {

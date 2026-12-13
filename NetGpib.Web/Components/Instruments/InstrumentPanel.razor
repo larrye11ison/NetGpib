@@ -116,31 +116,31 @@
                 @switch (_driver)
                 {
                     case Hp3478A hp:
-                        <Hp3478aControls Driver="hp" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
+                        <Hp3478aControls Driver="hp" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" Source="@_source" />
                         break;
                     case Keithley199 kei:
-                        <Keithley199Controls Driver="kei" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
+                        <Keithley199Controls Driver="kei" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" Source="@_source" />
                         break;
                     case Fluke45 fluke:
-                        <Fluke45Controls Driver="fluke" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
+                        <Fluke45Controls Driver="fluke" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" Source="@_source" />
                         break;
                     case Agilent34401A dmm34401:
-                        <Agilent34401aControls Driver="dmm34401" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
+                        <Agilent34401aControls Driver="dmm34401" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" Source="@_source" />
                         break;
                     case KeithleyDmm kdmm:
-                        <KeithleyDmmControls Driver="kdmm" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
+                        <KeithleyDmmControls Driver="kdmm" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" Source="@_source" />
                         break;
                     case Agilent66332A psu:
-                        <Agilent66332aControls Driver="psu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
+                        <Agilent66332aControls Driver="psu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" Source="@_source" />
                         break;
                     case SorensenDlm dlm:
-                        <SorensenDlmControls Driver="dlm" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
+                        <SorensenDlmControls Driver="dlm" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" Source="@_source" />
                         break;
                     case Keithley2420 smu:
-                        <Keithley2420Controls Driver="smu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
+                        <Keithley2420Controls Driver="smu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" Source="@_source" />
                         break;
                     case Edc522 edc:
-                        <Edc522Controls Driver="edc" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" />
+                        <Edc522Controls Driver="edc" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.Name" Source="@_source" />
                         break;
                     default:
                         <div class="advanced-body">@BusTools</div>
@@ -191,6 +191,12 @@
 
     private void Apply(DiscoveredInstrument found)
     {
+        // Readings go to the named instrument (or the address): when that changes, the old one
+        // is no longer on this page.
+        var source = SourceKey.For(found);
+        if (_source is not null && _source != source)
+            View.SetPresent(_source, false);
+        _source = source;
         var modelChanged = found.DefinitionKey != _discovered?.DefinitionKey || _driver is null;
         _discovered = found;
         if (modelChanged)
@@ -205,11 +211,11 @@
         // List it in the graph's checklist (once it's a known instrument with a control surface).
         if (_driver is not null)
         {
-            Log.NameSource(Address, found.Name);
-            View.SetPresent(Address, true);
+            Log.NameSource(source, Address, found.Name);
+            View.SetPresent(source, true);
         }
         else
-            View.SetPresent(Address, false);
+            View.SetPresent(source, false);
     }
 
     private RenderFragment StatusBadge => __builder =>
@@ -364,6 +370,8 @@
         _reassignTo = string.Empty;
     }
 
+    private string? _source;
+
     private enum IdentityMode { None, Rename, Pick }
 
     private IdentityMode _identity;
@@ -450,7 +458,8 @@
     {
         Runner.RunsChanged -= OnRunsChanged;
         Book.Changed -= OnBookChanged;
-        View.SetPresent(Address, false);
+        if (_source is not null)
+            View.SetPresent(_source, false);
     }
 
     private async Task ToggleCollapsedAsync()

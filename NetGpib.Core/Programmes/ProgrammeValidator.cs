@@ -112,8 +112,8 @@ public static class ProgrammeValidator
             }
         }
 
-        foreach (var clash in p.UsedInstruments().GroupBy(i => i.Address).Where(g => g.Count() > 1))
-            problems.Add($"{NetGpib.Core.Gpib.GpibAddress.Label(clash.Key)} is used as more than one instrument type ({string.Join(", ", clash.Select(i => i.ShortLabel))}).");
+        foreach (var clash in p.UsedInstruments().GroupBy(i => i.Instrument).Where(g => g.Select(i => i.DefinitionKey).Distinct().Count() > 1))
+            problems.Add($"{clash.First().ShortLabel} is used as more than one instrument type ({string.Join(", ", clash.Select(i => i.Definition?.DisplayName ?? i.DefinitionKey))}).");
 
         return problems;
     }

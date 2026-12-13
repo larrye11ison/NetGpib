@@ -5,10 +5,11 @@ namespace NetGpib.Web.Components.Graph;
 // circuit), so it survives navigating between pages but each tab has its own.
 public sealed class GraphView
 {
-    private readonly HashSet<int> _present = new();
+    private readonly HashSet<string> _present = new();
 
     public bool GraphVisible { get; set; }
-    public HashSet<int> Plotted { get; } = new();
+    // Sources (SourceKey) whose readings are plotted.
+    public HashSet<string> Plotted { get; } = new();
 
     // How much of the recording the graph shows: the last this-long, or null for all of it.
     // Only the view: every reading stays recorded.
@@ -16,11 +17,11 @@ public sealed class GraphView
 
     public event Action? Changed;
 
-    public bool IsPresent(int address) => _present.Contains(address);
+    public bool IsPresent(string source) => _present.Contains(source);
 
-    public void SetPresent(int address, bool present)
+    public void SetPresent(string source, bool present)
     {
-        if (present ? _present.Add(address) : _present.Remove(address))
+        if (present ? _present.Add(source) : _present.Remove(source))
             Changed?.Invoke();
     }
 }

@@ -51,7 +51,12 @@ public sealed class InstrumentBook
             if (_records.Count > 0)
                 Save();
         }
+        Current = this;
     }
+
+    // The app's instruments, for labels made where there's nothing to pass it in (like GpibAddress's
+    // bus names): an InstrumentRef's name.
+    public static InstrumentBook? Current { get; private set; }
 
     // Something was added, renamed, re-pointed, confirmed or removed.
     public event Action? Changed;
@@ -72,6 +77,13 @@ public sealed class InstrumentBook
         lock (_gate) return _records.Where(r => r.Pad == pad).ToList();
     }
 
+    // The name of the instrument known for sure (confirmed, or by serial number) to be at this
+    // address (bus x 100 + GPIB address), if any.
+    public string? NameAt(int address)
+    {
+        lock (_gate) return _records.FirstOrDefault(r => r.Confirmed?.Address == address)?.Nickname;
+    }
+
     public IReadOnlyList<InstrumentRecord> OfModel(string definitionKey)
     {
         lock (_gate) return _records.Where(r => r.DefinitionKey == definitionKey).OrderBy(r => r.Nickname, StringComparer.OrdinalIgnoreCase).ToList();
@@ -80,6 +92,23 @@ public sealed class InstrumentBook
     public InstrumentRecord? BySerial(string definitionKey, string serial)
     {
         lock (_gate) return _records.FirstOrDefault(r => r.DefinitionKey == definitionKey && string.Equals(r.Serial, serial, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // The named instrument something saved by address (bus x 100 + GPIB address) before
+    // instruments had names meant: one of that model expected at that GPIB address. With create,
+    // one is named for it if there isn't one ("34401A @23").
+    public Guid? ForLegacyAddress(int address, string definitionKey, bool create)
+    {
+        var pad = GpibAddress.PadOf(address);
+        lock (_gate)
+        {
+            var existing = _records.Where(r => r.Pad == pad && r.DefinitionKey == definitionKey)
+                .OrderByDescending(r => r.Confirmed?.Address == address).FirstOrDefault();
+            if (existing is not null || !create)
+                return existing?.Id;
+        }
+        var model = InstrumentRegistry.FindByKey(definitionKey)?.Model ?? definitionKey;
+        return Create(FreeNickname($"{model} @{pad}"), definitionKey, pad).Id;
     }
 
     public InstrumentRecord Create(string nickname, string definitionKey, int pad, string? serial = null, InstrumentPlace? confirmed = null)

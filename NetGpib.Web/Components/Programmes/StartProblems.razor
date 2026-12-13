@@ -1,0 +1,66 @@
+@using NetGpib.Core.Discovery
+@inject GpibBusScanner Scanner
+
+@* Why a programme couldn't start, with a button for each instrument that only needs confirming
+   (a likely match: "the 34401A at AR488 · UTAH · GPIB 23 is probably Ref #2"). Confirming them
+   all starts it again. *@
+@if (Problems.Count > 0)
+{
+    <div class="banner banner-error">
+        <strong>Couldn't start:</strong>
+        <ul class="problem-list">
+            @foreach (var p in Problems)
+            {
+                <li>@p</li>
+            }
+        </ul>
+        @if (Confirmations.Count > 0)
+        {
+            <div class="row-actions">
+                @foreach (var c in Confirmations)
+                {
+                    var confirmation = c;
+                    <button type="button" class="btn btn-sm" disabled="@(_done.Contains(confirmation) || Busy)" @onclick="() => ConfirmAsync(confirmation)"
+                            title="Confirm that the instrument at @GpibAddress.Label(confirmation.Address) is this one">
+                        @(_done.Contains(confirmation) ? "✓ " : "")@confirmation.Label (@GpibAddress.Label(confirmation.Address))
+                    </button>
+                }
+                @if (Confirmations.Count > 1)
+                {
+                    <button type="button" class="btn btn-sm btn-primary" disabled="@Busy" @onclick="ConfirmAllAsync">Confirm all and start</button>
+                }
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public IReadOnlyList<string> Problems { get; set; } = [];
+    [Parameter] public IReadOnlyList<StartConfirmation> Confirmations { get; set; } = [];
+    [Parameter] public bool Busy { get; set; }
+
+    // Everything that needed confirming has been: try starting again.
+    [Parameter] public EventCallback OnAllConfirmed { get; set; }
+
+    private readonly HashSet<StartConfirmation> _done = [];
+
+    protected override void OnParametersSet() => _done.IntersectWith(Confirmations);
+
+    private async Task ConfirmAsync(StartConfirmation c)
+    {
+        Scanner.Confirm(c.Address, c.Instrument);
+        _done.Add(c);
+        if (Confirmations.All(_done.Contains))
+            await OnAllConfirmed.InvokeAsync();
+    }
+
+    private async Task ConfirmAllAsync()
+    {
+        foreach (var c in Confirmations)
+        {
+            Scanner.Confirm(c.Address, c.Instrument);
+            _done.Add(c);
+        }
+        await OnAllConfirmed.InvokeAsync();
+    }
+}

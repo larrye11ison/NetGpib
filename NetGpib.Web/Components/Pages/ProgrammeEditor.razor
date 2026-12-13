@@ -49,18 +49,7 @@ else if (_programme is not null && _template is not null)
         <StartOptions Programme="_programme" Template="_template" Busy="_busy"
                       OnStart="StartWithAsync" OnCancel="() => _launching = false" />
     }
-    @if (_startProblems.Count > 0)
-    {
-        <div class="banner banner-error">
-            <strong>Couldn't start:</strong>
-            <ul class="problem-list">
-                @foreach (var p in _startProblems)
-                {
-                    <li>@p</li>
-                }
-            </ul>
-        </div>
-    }
+    <StartProblems Problems="_startProblems" Confirmations="_startConfirmations" Busy="_busy" OnAllConfirmed="StartAsync" />
     @if (_message is not null)
     {
         <p class="banner banner-ok">@_message</p>
@@ -119,11 +108,11 @@ else if (_programme is not null && _template is not null)
                 var current = _programme.Roles.GetValueOrDefault(r.Key);
                 <label class="field" title="@r.Help">
                     <span class="field-label">@r.Label</span>
-                    <select value="@(current?.Address.ToString() ?? "")" @onchange="e => SetRole(r.Key, e.Value as string)">
+                    <select value="@(current?.Instrument.ToString() ?? "")" @onchange="e => SetRole(r.Key, e.Value as string)">
                         <option value="">@(r.Optional ? "None" : "Choose…")</option>
                         @foreach (var i in _instruments.Where(i => r.Accepts(i.Definition)))
                         {
-                            <option value="@i.Address">@InstrumentLabel(i)</option>
+                            <option value="@i.Instrument">@InstrumentLabel(i)</option>
                         }
                     </select>
                     @if (r.Help is not null)
@@ -214,6 +203,7 @@ else if (_programme is not null && _template is not null)
     private string? _loadError;
     private IReadOnlyList<string> _problems = [];
     private IReadOnlyList<string> _startProblems = [];
+    private IReadOnlyList<StartConfirmation> _startConfirmations = [];
     private string? _message;
     private List<InstrumentRef> _instruments = new();
     private string _newPhaseType = "";
@@ -267,27 +257,36 @@ else if (_programme is not null && _template is not null)
         Revalidate();
     }
 
+    // Named instruments found on the buses now (what a new programme starts with).
     private List<InstrumentRef> KnownInstruments() => Scanner.KnownInstruments
-        .Where(i => i.DefinitionKey is not null && InstrumentRegistry.FindByKey(i.DefinitionKey) is not null)
-        .Select(i => new InstrumentRef(i.Address, i.DefinitionKey!))
+        .Where(i => i.InstrumentId is not null && i.DefinitionKey is not null && InstrumentRegistry.FindByKey(i.DefinitionKey) is not null)
+        .Select(i => new InstrumentRef(i.InstrumentId!.Value, i.DefinitionKey!))
+        .DistinctBy(i => i.Instrument)
         .ToList();
 
-    // What's on the bus, plus anything the programme refers to that isn't (so it still shows).
+    // Every named instrument (found now or not), plus anything the programme refers to that's
+    // since been forgotten (so it still shows).
     private void RefreshInstruments()
     {
-        var known = KnownInstruments();
+        var all = KnownInstruments();
+        all.AddRange(Scanner.Book.All
+            .Where(r => r.Definition is not null)
+            .Select(r => new InstrumentRef(r.Id, r.DefinitionKey)));
         if (_programme is not null)
-            known.AddRange(_programme.Phases.SelectMany(p => p.Setup.Select(s => s.Instrument).Concat(p.Channels.Select(c => c.Instrument)))
+            all.AddRange(_programme.Phases.SelectMany(p => p.Setup.Select(s => s.Instrument).Concat(p.Channels.Select(c => c.Instrument)))
                 .Concat(_programme.Roles.Values)
-                .OfType<InstrumentRef>()
-                .Where(r => known.All(k => k.Address != r.Address)));
-        _instruments = known.DistinctBy(i => i.Address).OrderBy(i => i.Address).ToList();
+                .OfType<InstrumentRef>());
+        _instruments = all.DistinctBy(i => i.Instrument).OrderBy(i => i.ShortLabel, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    private string InstrumentLabel(InstrumentRef i) =>
-        Scanner.KnownInstruments.Any(k => k.Address == i.Address && k.DefinitionKey == i.DefinitionKey)
-            ? i.ShortLabel
-            : $"{i.ShortLabel} (not found on the bus)";
+    // "Ref #2 (34401A)", and where it isn't found on any bus right now, says so.
+    private string InstrumentLabel(InstrumentRef i)
+    {
+        var label = i.Nickname is null ? i.ShortLabel : $"{i.Nickname} ({i.Definition?.Model ?? i.DefinitionKey})";
+        return Scanner.KnownInstruments.Any(k => k.InstrumentId == i.Instrument || k.Candidates.Contains(i.Instrument))
+            ? label
+            : $"{label} - not found";
+    }
 
     private void Revalidate()
     {
@@ -320,7 +319,7 @@ else if (_programme is not null && _template is not null)
     {
         var programme = _programme!;
         var old = programme.Roles.GetValueOrDefault(key);
-        var chosen = int.TryParse(value, out var address) ? _instruments.FirstOrDefault(i => i.Address == address) : null;
+        var chosen = Guid.TryParse(value, out var id) ? _instruments.FirstOrDefault(i => i.Instrument == id) : null;
         var moved = 0;
         var kept = 0;
         Changed(() =>
@@ -474,6 +473,7 @@ else if (_programme is not null && _template is not null)
             return;
         _busy = true;
         _startProblems = [];
+        _startConfirmations = [];
         try
         {
             await SaveCoreAsync();
@@ -484,6 +484,7 @@ else if (_programme is not null && _template is not null)
         catch (ProgrammeStartException ex)
         {
             _startProblems = ex.Problems;
+            _startConfirmations = ex.Confirmations;
         }
         catch (Exception ex)
         {
