@@ -2,6 +2,7 @@
 @using NetGpib.Core.Discovery
 @using NetGpib.Web.Components.Instruments
 @inject GpibBusScanner Scanner
+@inject InstrumentBook Book
 @inject BenchLayoutStore LayoutStore
 @inject GraphView View
 @inject ProgrammeRunner Runner
@@ -78,19 +79,19 @@ else if (_results.Count == 0)
 else
 {
         <div class="bench-grid">
-            @foreach (var address in VisibleOrder)
+            @foreach (var (key, address) in VisibleOrder)
             {
-                <div class="bench-card-wrapper @(_draggedAddress == address ? "dragging" : "") @(IsDragOverTarget(address) ? "drag-over" : "")"
+                <div class="bench-card-wrapper @(_draggedKey == key ? "dragging" : "") @(IsDragOverTarget(key) ? "drag-over" : "")"
                      @key="address"
-                     @ondragstart="() => OnDragStart(address)"
+                     @ondragstart="() => OnDragStart(key)"
                      @ondragend="OnDragEnd"
-                     @ondragenter="() => OnDragEnter(address)"
-                     @ondragleave="() => OnDragLeave(address)"
+                     @ondragenter="() => OnDragEnter(key)"
+                     @ondragleave="() => OnDragLeave(key)"
                      @ondragover:preventDefault="true"
-                     @ondrop="() => HandleDrop(address)">
+                     @ondrop="() => HandleDrop(key)">
                     <InstrumentPanel Address="@address"
-                                     Collapsed="@_collapsedState.GetValueOrDefault(address, false)"
-                                     CollapsedChanged="@(collapsed => OnCollapsedChangedAsync(address, collapsed))" />
+                                     Collapsed="@_collapsedState.GetValueOrDefault(key, false)"
+                                     CollapsedChanged="@(collapsed => OnCollapsedChangedAsync(key, collapsed))" />
                 </div>
             }
         </div>
@@ -101,35 +102,59 @@ else
     private bool _scanning;
     private string? _scanError;
 
-    private readonly List<int> _fullOrder = new();
-    private readonly Dictionary<int, bool> _collapsedState = new();
-    private int? _draggedAddress;
+    // Cards by layout key (SourceKey: the named instrument, or the address of one with no name),
+    // so a card keeps its place and state when its instrument moves to another adapter.
+    private readonly List<string> _fullOrder = new();
+    private readonly Dictionary<string, bool> _collapsedState = new();
+    private string? _draggedKey;
 
-    // Counter per address, not a bool: drag events fire repeatedly as the cursor crosses the
+    // Counter per card, not a bool: drag events fire repeatedly as the cursor crosses the
     // nested elements inside each card's InstrumentPanel, so a simple enter/leave boolean
     // flickers badly. The highlight stays on as long as the enter count is above zero.
-    private readonly Dictionary<int, int> _dragEnterCounts = new();
+    private readonly Dictionary<string, int> _dragEnterCounts = new();
 
     private IReadOnlyList<string> _layoutNames = Array.Empty<string>();
     private string _newLayoutName = string.Empty;
     private string _selectedLayoutName = string.Empty;
 
-    private IEnumerable<int> VisibleOrder =>
-        _fullOrder.Where(a => _results?.Any(r => r.Address == a) == true);
+    // What's at each address found by the last scan, as matched up now (a card may have named
+    // or confirmed its instrument since).
+    private IEnumerable<DiscoveredInstrument> Current =>
+        (_results ?? []).Select(r => Scanner.Known(r.Address) ?? r);
+
+    private IEnumerable<(string Key, int Address)> VisibleOrder
+    {
+        get
+        {
+            var at = new Dictionary<string, int>();
+            foreach (var d in Current)
+                at.TryAdd(SourceKey.For(d), d.Address);
+            return _fullOrder.Where(at.ContainsKey).Select(k => (k, at[k]));
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {
         Runner.RunsChanged += OnRunsChanged;
+        Book.Changed += OnBookChanged;
         var current = LayoutStore.GetCurrent();
         foreach (var entry in current.Entries)
         {
-            _fullOrder.Add(entry.Address);
-            _collapsedState[entry.Address] = entry.Collapsed;
+            var key = KeyOf(entry);
+            if (_fullOrder.Contains(key))
+                continue;
+            _fullOrder.Add(key);
+            _collapsedState[key] = entry.Collapsed;
         }
         _layoutNames = LayoutStore.ListNamedLayouts();
 
         await ScanAsync();
     }
+
+    // A saved entry's card; one saved by address before instruments had names is the named
+    // instrument expected at that GPIB address.
+    private string KeyOf(BenchLayoutEntry entry) =>
+        entry.Key ?? SourceKey.ForLegacy(Book, entry.Address, "");
 
     private async Task ScanAsync()
     {
@@ -142,12 +167,7 @@ else
             if (Scanner.BusProblems.Count > 0)
                 _scanError = string.Join(" ", Scanner.BusProblems.Select(p => $"Couldn't scan {GpibAddress.BusName(GpibAddress.Of(p.Key, 0))}: {p.Value}"));
 
-            foreach (var r in _results)
-            {
-                if (!_fullOrder.Contains(r.Address))
-                    _fullOrder.Add(r.Address);
-            }
-
+            Reconcile();
             await PersistCurrentLayoutAsync();
         }
         catch (Exception ex)
@@ -160,40 +180,72 @@ else
         }
     }
 
-    private bool IsDragOverTarget(int address) =>
-        _draggedAddress is not null && _draggedAddress != address && _dragEnterCounts.GetValueOrDefault(address) > 0;
+    // Every card found has a place: an instrument just named takes over the place its address
+    // had; anything new goes at the end. Returns whether anything changed.
+    private bool Reconcile()
+    {
+        var changed = false;
+        foreach (var d in Current)
+        {
+            var key = SourceKey.For(d);
+            if (_fullOrder.Contains(key))
+                continue;
+            var byAddress = SourceKey.OfAddress(d.Address);
+            var index = key != byAddress ? _fullOrder.IndexOf(byAddress) : -1;
+            if (index >= 0)
+            {
+                _fullOrder[index] = key;
+                _collapsedState[key] = _collapsedState.GetValueOrDefault(byAddress);
+                _collapsedState.Remove(byAddress);
+            }
+            else
+                _fullOrder.Add(key);
+            changed = true;
+        }
+        return changed;
+    }
 
-    private void OnDragStart(int address) => _draggedAddress = address;
+    private void OnBookChanged() => _ = InvokeAsync(async () =>
+    {
+        if (Reconcile())
+            await PersistCurrentLayoutAsync();
+        StateHasChanged();
+    });
+
+    private bool IsDragOverTarget(string key) =>
+        _draggedKey is not null && _draggedKey != key && _dragEnterCounts.GetValueOrDefault(key) > 0;
+
+    private void OnDragStart(string key) => _draggedKey = key;
 
     private void OnDragEnd()
     {
-        _draggedAddress = null;
+        _draggedKey = null;
         _dragEnterCounts.Clear();
     }
 
-    private void OnDragEnter(int address) =>
-        _dragEnterCounts[address] = _dragEnterCounts.GetValueOrDefault(address) + 1;
+    private void OnDragEnter(string key) =>
+        _dragEnterCounts[key] = _dragEnterCounts.GetValueOrDefault(key) + 1;
 
-    private void OnDragLeave(int address) =>
-        _dragEnterCounts[address] = Math.Max(0, _dragEnterCounts.GetValueOrDefault(address) - 1);
+    private void OnDragLeave(string key) =>
+        _dragEnterCounts[key] = Math.Max(0, _dragEnterCounts.GetValueOrDefault(key) - 1);
 
-    private void HandleDrop(int targetAddress)
+    private void HandleDrop(string target)
     {
         _dragEnterCounts.Clear();
 
-        if (_draggedAddress is null || _draggedAddress == targetAddress)
+        if (_draggedKey is null || _draggedKey == target)
             return;
 
-        var dragged = _draggedAddress.Value;
-        _draggedAddress = null;
+        var dragged = _draggedKey;
+        _draggedKey = null;
 
         var draggedIndex = _fullOrder.IndexOf(dragged);
-        var targetIndexBefore = _fullOrder.IndexOf(targetAddress);
+        var targetIndexBefore = _fullOrder.IndexOf(target);
         if (draggedIndex < 0 || targetIndexBefore < 0)
             return;
 
         _fullOrder.RemoveAt(draggedIndex);
-        var targetIndexAfter = _fullOrder.IndexOf(targetAddress);
+        var targetIndexAfter = _fullOrder.IndexOf(target);
         // Direction matters: dragging downward should land the item just after the target
         // (its neighbor shifts up); dragging upward should land it just before the target
         // (its neighbor shifts down). Using the same "insert before" index for both directions
@@ -204,9 +256,9 @@ else
         _ = PersistCurrentLayoutAsync();
     }
 
-    private async Task OnCollapsedChangedAsync(int address, bool collapsed)
+    private async Task OnCollapsedChangedAsync(string key, bool collapsed)
     {
-        _collapsedState[address] = collapsed;
+        _collapsedState[key] = collapsed;
         await PersistCurrentLayoutAsync();
     }
 
@@ -224,9 +276,15 @@ else
     private BenchLayout BuildLayout() => new()
     {
         Entries = _fullOrder
-            .Select(a => new BenchLayoutEntry { Address = a, Collapsed = _collapsedState.GetValueOrDefault(a, false) })
+            .Select(k => new BenchLayoutEntry { Key = k, Address = AddressOf(k), Collapsed = _collapsedState.GetValueOrDefault(k, false) })
             .ToList(),
     };
+
+    // Where the card's instrument is (or was last seen), kept beside the key for reference.
+    private int AddressOf(string key) =>
+        Current.FirstOrDefault(d => SourceKey.For(d) == key)?.Address
+        ?? (SourceKey.InstrumentOf(key) is { } id ? Book.Find(id)?.Confirmed?.Address ?? Book.Find(id)?.Pad ?? 0
+            : int.TryParse(key.AsSpan(2), out var a) ? a : 0);
 
     private async Task SaveNamedLayoutAsync()
     {
@@ -248,33 +306,39 @@ else
         if (layout is null)
             return;
 
-        var newOrder = layout.Entries.Select(e => e.Address).ToList();
+        var newOrder = layout.Entries.Select(KeyOf).Distinct().ToList();
         // Keep any currently-known addresses the loaded layout doesn't mention, appended at
         // the end, so reconnected-but-unlisted instruments don't just vanish from view.
-        foreach (var address in _fullOrder.Where(a => !newOrder.Contains(a)))
-            newOrder.Add(address);
+        foreach (var key in _fullOrder.Where(k => !newOrder.Contains(k)))
+            newOrder.Add(key);
 
         _fullOrder.Clear();
         _fullOrder.AddRange(newOrder);
 
         _collapsedState.Clear();
         foreach (var entry in layout.Entries)
-            _collapsedState[entry.Address] = entry.Collapsed;
+            _collapsedState[KeyOf(entry)] = entry.Collapsed;
 
         await PersistCurrentLayoutAsync(clearSelectedLayout: false);
     }
 
-    // Back to a known baseline: ascending by address, everything expanded. Useful both as a
+    // Back to a known baseline: by where the instruments are now (bus, then GPIB address), everything expanded. Useful both as a
     // genuine "start over" action and for testing that Save/Load actually do something,
     // since without this there was no way to get back to a non-custom order to compare against.
     private async Task ResetToDefaultOrderAsync()
     {
-        _fullOrder.Sort();
+        var order = _fullOrder.OrderBy(k => AddressOf(k)).ToList();
+        _fullOrder.Clear();
+        _fullOrder.AddRange(order);
         _collapsedState.Clear();
         await PersistCurrentLayoutAsync();
     }
 
     private void OnRunsChanged() => _ = InvokeAsync(StateHasChanged);
 
-    public void Dispose() => Runner.RunsChanged -= OnRunsChanged;
+    public void Dispose()
+    {
+        Runner.RunsChanged -= OnRunsChanged;
+        Book.Changed -= OnBookChanged;
+    }
 }

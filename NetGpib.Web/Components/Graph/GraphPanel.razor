@@ -20,11 +20,11 @@
             }
             @foreach (var source in _sources)
             {
-                <label class="graph-source @(View.IsPresent(source.Address) ? "" : "is-absent")"
-                       title="@(View.IsPresent(source.Address) ? source.Name : $"{source.Name} - not on this page; showing its recorded data")">
-                    <input type="checkbox" checked="@View.Plotted.Contains(source.Address)"
-                           @onchange="e => TogglePlotted(source.Address, e.Value is true)" />
-                    <span>@ShortName(source.Name)</span>
+                <label class="graph-source @(View.IsPresent(source.Source) ? "" : "is-absent")"
+                       title="@(View.IsPresent(source.Source) ? source.Name : $"{source.Name} - not on this page; showing its recorded data")">
+                    <input type="checkbox" checked="@View.Plotted.Contains(source.Source)"
+                           @onchange="e => TogglePlotted(source.Source, e.Value is true)" />
+                    <span>@SourceKey.NameOf(source.Source, source.Name)</span>
                     <span class="addr-chip">@GpibAddress.ShortLabel(source.Address)</span>
                 </label>
             }
@@ -151,11 +151,11 @@
     // Works out which series are plotted and on which axis.
     private void Refresh()
     {
-        _sources = Log.Sources.Where(s => View.IsPresent(s.Address) || Log.SeriesFor(s.Address).Count > 0).ToList();
+        _sources = Log.Sources.Where(s => View.IsPresent(s.Source) || Log.SeriesFor(s.Source).Count > 0).ToList();
 
         var candidates = _sources
-            .Where(s => View.Plotted.Contains(s.Address))
-            .SelectMany(s => Log.SeriesFor(s.Address).OrderBy(x => x.Order))
+            .Where(s => View.Plotted.Contains(s.Source))
+            .SelectMany(s => Log.SeriesFor(s.Source).OrderBy(x => x.Order))
             .ToList();
 
         var axes = candidates.Select(s => s.Unit).Distinct().Take(2).ToList();
@@ -210,12 +210,12 @@
         return batch;
     }
 
-    private void TogglePlotted(int address, bool plotted)
+    private void TogglePlotted(string source, bool plotted)
     {
         if (plotted)
-            View.Plotted.Add(address);
+            View.Plotted.Add(source);
         else
-            View.Plotted.Remove(address);
+            View.Plotted.Remove(source);
         Refresh();
     }
 
@@ -264,7 +264,9 @@
     // "Agilent 66332A DC Power Supply" -> "Agilent 66332A": brand and model are enough here.
     private static string ShortName(string name) => string.Join(' ', name.Split(' ').Take(2));
 
-    private static string SeriesLabel(GraphSeries s) => $"{ShortName(s.Instrument)} {s.Channel}";
+    // By the instrument's current name (it may have been renamed since the series started).
+    private string SeriesLabel(GraphSeries s) =>
+        $"{SourceKey.NameOf(s.Source, _sources.FirstOrDefault(x => x.Source == s.Source)?.Name ?? ShortName(s.Instrument))} {s.Channel}";
 
     private static string WindowLabel(TimeSpan? w) => w is { } t
         ? t.TotalMinutes.ToString("0", CultureInfo.InvariantCulture) + " min"

@@ -27,15 +27,19 @@ builder.Services.AddSingleton(_ => new InstrumentBook(
 builder.Services.AddSingleton<GpibBusScanner>();
 // Every reading recorded, shared by all browser sessions and kept on disk across restarts;
 // each session has its own view of it (what the graph shows).
-builder.Services.AddSingleton(_ => new NetGpib.Web.Components.Graph.MeasurementStore(
-    Path.Combine(builder.Environment.ContentRootPath, "measurements.db")));
+// Readings recorded by address before instruments had names go to the named instrument of that
+// GPIB address (and model, by the name they were recorded under).
+builder.Services.AddSingleton(sp => new NetGpib.Web.Components.Graph.MeasurementStore(
+    Path.Combine(builder.Environment.ContentRootPath, "measurements.db"),
+    (address, name) => NetGpib.Web.Components.Graph.SourceKey.ForLegacy(sp.GetRequiredService<InstrumentBook>(), address, name)));
 builder.Services.AddSingleton(sp => new NetGpib.Web.Components.Graph.MeasurementLog(
     sp.GetRequiredService<NetGpib.Web.Components.Graph.MeasurementStore>()));
 builder.Services.AddScoped<NetGpib.Web.Components.Graph.GraphView>();
 builder.Services.AddSingleton(_ => new BenchLayoutStore(
     Path.Combine(builder.Environment.ContentRootPath, "bench-layout.json")));
-builder.Services.AddSingleton(_ => new ProgrammeStore(
-    Path.Combine(builder.Environment.ContentRootPath, "programmes.json")));
+// Programmes refer to the named instruments (ones saved by address are switched over on load).
+builder.Services.AddSingleton(sp => new ProgrammeStore(
+    Path.Combine(builder.Environment.ContentRootPath, "programmes.json"), sp.GetRequiredService<InstrumentBook>()));
 // One reading stream per instrument, shared by every browser session and any running programme.
 builder.Services.AddSingleton<InstrumentStreams>();
 // Runs live here, not in a browser session, so a test carries on with the page closed.

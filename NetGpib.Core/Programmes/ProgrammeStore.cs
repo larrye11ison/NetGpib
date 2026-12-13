@@ -11,11 +11,26 @@ public sealed class ProgrammeStore
     private readonly object _gate = new();
     private List<ProgrammeDefinition> _programmes = new();
 
-    public ProgrammeStore(string filePath)
+    // With book: programmes saved before instruments had names (referring to them by address)
+    // are switched over to the named instruments, once (the old file is kept as .by-address.json).
+    public ProgrammeStore(string filePath, NetGpib.Core.Discovery.InstrumentBook? book = null)
     {
         _filePath = filePath;
-        if (File.Exists(_filePath))
-            _programmes = JsonSerializer.Deserialize<List<ProgrammeDefinition>>(File.ReadAllText(_filePath), ProgrammeJson.Options) ?? new();
+        if (!File.Exists(_filePath))
+            return;
+        var json = File.ReadAllText(_filePath);
+        _programmes = JsonSerializer.Deserialize<List<ProgrammeDefinition>>(json, ProgrammeJson.Options) ?? new();
+        if (book is null)
+            return;
+        var migrated = false;
+        foreach (var programme in _programmes)
+            migrated |= programme.MigrateAddresses((address, key) => book.ForLegacyAddress(address, key, create: true));
+        if (!migrated)
+            return;
+        var backup = Path.ChangeExtension(_filePath, ".by-address.json");
+        if (!File.Exists(backup))
+            File.WriteAllText(backup, json);
+        File.WriteAllText(_filePath, JsonSerializer.Serialize(_programmes, ProgrammeJson.Options));
     }
 
     public event Action? Changed;

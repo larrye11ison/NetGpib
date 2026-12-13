@@ -330,7 +330,7 @@
     private void Remove(GpibBus bus)
     {
         _confirmRemove = null;
-        if (Runner.Active?.Definition.UsedInstruments().Any(i => GpibAddress.BusOf(i.Address) == bus.Id) == true)
+        if (Runner.Active?.Instruments.Any(i => i.Bus == bus.Id) == true)
         {
             Say($"A running programme uses instruments on {bus.Name}; stop it first.", true);
             return;

@@ -38,17 +38,53 @@ public sealed class ProgrammeDefinition
             .Concat(Phases.Where(p => p.Enabled).SelectMany(p =>
                 p.Setup.Select(s => s.Instrument).Concat(p.Channels.Select(c => c.Instrument))).OfType<InstrumentRef>())
             .Distinct();
+
+    // Swaps references by address (from before instruments had names) for the named instrument
+    // resolve gives (null: left as it was). True if anything changed.
+    public bool MigrateAddresses(Func<int, string, Guid?> resolve)
+    {
+        var changed = false;
+        InstrumentRef? Fix(InstrumentRef? r)
+        {
+            if (r?.LegacyAddress is not { } address || resolve(address, r.DefinitionKey) is not { } id)
+                return r;
+            changed = true;
+            return new InstrumentRef(id, r.DefinitionKey);
+        }
+        foreach (var key in Roles.Keys.ToList())
+            Roles[key] = Fix(Roles[key]);
+        foreach (var phase in Phases)
+        {
+            foreach (var step in phase.Setup)
+                step.Instrument = Fix(step.Instrument);
+            foreach (var channel in phase.Channels)
+                channel.Instrument = Fix(channel.Instrument);
+        }
+        return changed;
+    }
 }
 
-// One instrument, by address and type. The type is kept so a saved programme can say what it
-// expects to find at the address, and refuse to run if something else is there.
-public sealed record InstrumentRef(int Address, string DefinitionKey)
+// One of the user's named instruments (InstrumentBook), and the model it's used as. The model is
+// kept so a saved programme can refuse to run if the instrument has since become something else.
+// The programme then runs with that instrument on whichever adapter and address it's found at.
+public sealed record InstrumentRef(Guid Instrument, string DefinitionKey)
 {
+    // Programmes saved before instruments had names referred to them by address (bus x 100 +
+    // GPIB address); MigrateAddresses swaps it for the instrument.
+    [JsonPropertyName("Address"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? LegacyAddress { get; init; }
+
     [JsonIgnore]
     public InstrumentDefinition? Definition => InstrumentRegistry.FindByKey(DefinitionKey);
 
     [JsonIgnore]
-    public string ShortLabel => $"{Definition?.ShortName ?? DefinitionKey} @{NetGpib.Core.Gpib.GpibAddress.ShortLabel(Address)}";
+    public string? Nickname => NetGpib.Core.Discovery.InstrumentBook.Current?.Find(Instrument)?.Nickname;
+
+    // Its name, or for one that's been forgotten, its model.
+    [JsonIgnore]
+    public string ShortLabel => Nickname
+        ?? (LegacyAddress is { } a ? $"{Definition?.ShortName ?? DefinitionKey} @{NetGpib.Core.Gpib.GpibAddress.ShortLabel(a)}"
+            : $"{Definition?.ShortName ?? DefinitionKey} (forgotten)");
 }
 
 public sealed class PhaseDefinition

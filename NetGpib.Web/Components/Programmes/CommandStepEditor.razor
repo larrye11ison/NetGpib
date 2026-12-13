@@ -10,7 +10,7 @@
                 <option value="">Choose…</option>
                 @foreach (var instrument in Instruments)
                 {
-                    <option value="@instrument.Address">@instrument.ShortLabel</option>
+                    <option value="@instrument.Instrument">@instrument.ShortLabel</option>
                 }
                 <option value="@ProgrammeTarget">Programme (wait)</option>
             </select>
@@ -65,7 +65,7 @@
 
     // Instrument null means "the programme" once a command is chosen, "nothing yet" before.
     private string TargetValue => Step.Instrument is { } i
-        ? i.Address.ToString()
+        ? i.Instrument.ToString()
         : Step.CommandKey == "" ? "" : ProgrammeTarget;
 
     private InstrumentCatalog Catalog => ProgrammeCommands.For(Step.Instrument);
@@ -83,7 +83,7 @@
         }
         else
         {
-            Step.Instrument = int.TryParse(value, out var address) ? Instruments.FirstOrDefault(i => i.Address == address) : null;
+            Step.Instrument = Guid.TryParse(value, out var id) ? Instruments.FirstOrDefault(i => i.Instrument == id) : null;
             Step.CommandKey = "";
         }
         await OnChanged.InvokeAsync();

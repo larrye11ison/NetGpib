@@ -31,13 +31,13 @@ public static class MeasurementExport
     public static async Task WriteCsvAsync(MeasurementLog log, MeasurementStore store, bool includeGlitches, Stream output)
     {
         log.Flush();
-        var sources = log.Sources.ToDictionary(s => s.Address, s => s.Name);
+        var sources = log.Sources.ToDictionary(s => s.Source);
         await using var writer = new StreamWriter(output, new UTF8Encoding(false), 1 << 16);
-        await writer.WriteLineAsync("Time,Unix time (s),Instrument,GPIB address,Channel,Unit,Value" + (includeGlitches ? ",Glitch,Raw" : ""));
+        await writer.WriteLineAsync("Time,Unix time (s),Instrument,Model,Where,Channel,Unit,Value" + (includeGlitches ? ",Glitch,Raw" : ""));
         foreach (var series in log.AllSeries)
         {
-            var instrument = Csv(sources.GetValueOrDefault(series.Address, series.Instrument));
-            var prefix = $"{instrument},{series.Address},{Csv(series.Channel)},{Csv(series.Unit)},";
+            var (name, model, where) = Describe(series, sources);
+            var prefix = $"{Csv(name)},{Csv(model)},{Csv(where)},{Csv(series.Channel)},{Csv(series.Unit)},";
             foreach (var p in store.ReadPoints(series.Id, includeGlitches))
             {
                 var line = new StringBuilder(96)
@@ -120,7 +120,7 @@ public static class MeasurementExport
     public static void WriteXlsx(MeasurementLog log, MeasurementStore store, bool includeGlitches, Stream output)
     {
         log.Flush();
-        var sources = log.Sources.ToDictionary(s => s.Address, s => s.Name);
+        var sources = log.Sources.ToDictionary(s => s.Source);
         var allSeries = log.AllSeries;
 
         // First pass: what each series needs (number format, summary).
@@ -152,8 +152,8 @@ public static class MeasurementExport
         var sheetNames = allSeries.Select(s => UniqueName(names, SheetName(s, sources))).ToList();
         using (var w = OpenXmlWriter.Create(summaryPart))
         {
-            string[] headers = ["Instrument", "GPIB address", "Channel", "Unit", "Readings", "First", "Last", "Mean", "Std dev", "Min", "Max", "Glitches", "Sheet"];
-            StartSheet(w, [26, 12, 16, 8, 11, 23, 23, 16, 14, 16, 16, 10, 22]);
+            string[] headers = ["Instrument", "Model", "Where", "Channel", "Unit", "Readings", "First", "Last", "Mean", "Std dev", "Min", "Max", "Glitches", "Sheet"];
+            StartSheet(w, [24, 18, 26, 16, 8, 11, 23, 23, 16, 14, 16, 16, 10, 22]);
             WriteRow(w, headers.Select(h => Text(h, HeaderStyle)));
             for (var i = 0; i < allSeries.Count; i++)
             {
@@ -162,8 +162,9 @@ public static class MeasurementExport
                 var vs = ValueStyle(sum);
                 WriteRow(w,
                 [
-                    Text(sources.GetValueOrDefault(s.Address, s.Instrument)),
-                    Number(s.Address),
+                    Text(Describe(s, sources).Name),
+                    Text(Describe(s, sources).Model),
+                    Text(Describe(s, sources).Where),
                     Text(s.Channel),
                     Text(s.Unit),
                     Number(sum.Count),
@@ -325,10 +326,21 @@ public static class MeasurementExport
             cellFormats);
     }
 
-    // "Keithley 2001 DC V": brand, model and channel; Excel allows 31 characters, none of []:*?/\.
-    private static string SheetName(GraphSeries s, Dictionary<int, string> sources)
+    // The instrument's name (or for an unnamed one, the instrument it was recorded as), its model
+    // (from its name), and where it was last seen.
+    private static (string Name, string Model, string Where) Describe(GraphSeries s, Dictionary<string, GraphSource> sources)
     {
-        var instrument = string.Join(' ', sources.GetValueOrDefault(s.Address, s.Instrument).Split(' ').Take(2));
+        var source = sources.GetValueOrDefault(s.Source);
+        var record = SourceKey.InstrumentOf(s.Source) is { } id ? NetGpib.Core.Discovery.InstrumentBook.Current?.Find(id) : null;
+        var name = record?.Nickname ?? source?.Name ?? s.Instrument;
+        var model = record?.Definition?.DisplayName ?? (record is null ? s.Instrument : record.DefinitionKey);
+        return (name, model, NetGpib.Core.Gpib.GpibAddress.Label(source?.Address ?? s.Address));
+    }
+
+    // "Ref #2 DC V": the instrument's name and channel; Excel allows 31 characters, none of []:*?/.
+    private static string SheetName(GraphSeries s, Dictionary<string, GraphSource> sources)
+    {
+        var instrument = Describe(s, sources).Name;
         var name = new string($"{instrument} {s.Channel}".Select(c => "[]:*?/\\".Contains(c) ? '-' : c).ToArray()).Trim('\'', ' ');
         return Truncate(name.Length == 0 ? $"{NetGpib.Core.Gpib.GpibAddress.Label(s.Address)}" : name, 31);
     }

@@ -2,8 +2,8 @@ using System.Text.Json;
 
 namespace NetGpib.Core.Discovery;
 
-// Persists the Bench page's card order + collapsed state, same JSON-file-backed pattern as
-// InstrumentAssignmentStore. One reserved entry (CurrentKey) is auto-saved on every
+// Persists the Bench page's card order + collapsed state (by named instrument), a JSON file like
+// the other stores. One reserved entry (CurrentKey) is auto-saved on every
 // reorder/collapse-toggle so a page refresh doesn't lose the arrangement; named layouts are
 // explicit snapshots the user saves/loads on demand.
 public sealed class BenchLayoutStore

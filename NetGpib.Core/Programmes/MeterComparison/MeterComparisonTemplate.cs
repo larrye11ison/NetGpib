@@ -368,10 +368,14 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
         // The largest magnitude the source can set, every meter can read, and the user allows.
         public double Limit { get; }
 
-        // Each meter by its model ("2002"), with its address too where two are the same model.
+        // Each meter by its name, or else by its model ("2002"), with its address where two are the same model.
         private static string[] MeterNames(IMultimeter[] meters)
         {
             var models = meters.Select(m => InstrumentRegistry.FindByDriver(m)?.Model ?? "meter").ToArray();
+            var names = meters.Select(m => NetGpib.Core.Discovery.InstrumentBook.Current?.NameAt(m.Address)).ToArray();
+            // Its name, where the meters have names (and they're all different).
+            if (names.All(n => n is not null) && names.Distinct(StringComparer.OrdinalIgnoreCase).Count() == names.Length)
+                return names!;
             return models.Select((model, i) => models.Count(m => m == model) > 1 ? $"{model} @{meters[i].Address}" : model).ToArray();
         }
 
