@@ -212,6 +212,10 @@ public interface IPhaseContext
 
     void SetSummary(string label, string value) => SetSummary(new LabelledValue(label, value));
 
+    // A table of results (replacing the phase's table with the same key), for results that are
+    // the same few quantities at many points.
+    void SetTable(ResultTable table);
+
     void Log(string message);
 }
 

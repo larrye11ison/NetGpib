@@ -1,0 +1,86 @@
+@using NetGpib.Core.Programmes
+
+@* A phase's result table: numbers right-aligned, graded cells coloured with an icon, and bars
+   for cells measured against a limit (full at the limit, spilling over in a hatched end). *@
+<div class="result-table">
+    <div class="result-table-title">@Table.Title</div>
+    <div class="result-table-scroll">
+        <table>
+            <thead>
+                <tr>
+                    @foreach (var column in Table.Columns)
+                    {
+                        <th>
+                            <span class="result-header">@column.Header</span>
+                            @if (!string.IsNullOrEmpty(column.Unit))
+                            {
+                                <span class="result-unit">@column.Unit</span>
+                            }
+                        </th>
+                    }
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in Table.Rows)
+                {
+                    <tr>
+                        @for (var i = 0; i < Table.Columns.Count; i++)
+                        {
+                            var cell = i < row.Count ? row[i] : ResultCell.Empty;
+                            <td class="@CellClass(cell)">
+                                @if (cell.Bar is { } bar)
+                                {
+                                    <span class="result-bar" title="@Percent(bar) of the limit">
+                                        <span class="result-bar-fill" style="width: @Width(bar)"></span>
+                                        @if (bar > 1)
+                                        {
+                                            <span class="result-bar-over"></span>
+                                        }
+                                    </span>
+                                }
+                                @if (Icon(cell.Grade) is { } icon)
+                                {
+                                    <span class="result-icon" aria-hidden="true">@icon</span>
+                                }
+                                <span class="@(cell.Bar is not null ? "result-bar-text" : null)">@cell.Text</span>
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    @if (!string.IsNullOrWhiteSpace(Table.Note))
+    {
+        <p class="result-table-note">@Table.Note</p>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ResultTable Table { get; set; } = default!;
+
+    private static string CellClass(ResultCell cell) =>
+        (cell.Number is not null || cell.Bar is not null ? "num " : "") + cell.Grade switch
+        {
+            ResultGrade.Good => "grade-good",
+            ResultGrade.Fair => "grade-fair",
+            ResultGrade.Poor => "grade-poor",
+            ResultGrade.Bad => "grade-bad",
+            _ => "",
+        };
+
+    private static string? Icon(ResultGrade grade) => grade switch
+    {
+        ResultGrade.Good => "✓",
+        ResultGrade.Fair => "✓",
+        ResultGrade.Poor => "▲",
+        ResultGrade.Bad => "✗",
+        _ => null,
+    };
+
+    private static string Width(double bar) =>
+        (Math.Clamp(bar, 0, 1) * 100).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%";
+
+    private static string Percent(double bar) =>
+        (bar * 100).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " %";
+}

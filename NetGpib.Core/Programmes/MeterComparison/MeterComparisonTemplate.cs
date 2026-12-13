@@ -4,24 +4,23 @@ using NetGpib.Core.Instruments.Catalog;
 
 namespace NetGpib.Core.Programmes.MeterComparison;
 
-// Checks multimeters' DC volts against a reference meter: one source, every meter across it,
+// Compares multimeters' DC volts with a reference meter: one source, every meter across it,
 // all read together. Each tested meter's reading minus the reference's is worked out sample
 // by sample, so the source's own accuracy - and most of its noise and drift - cancels: any
 // voltage source will do (a 522, a SourceMeter, even a bench supply), a noisier one just
 // needs more readings to average down.
 //
-// Each difference is judged against the tested meter's published spec on the range it read
-// on, allowing for how well the reference itself is known (its spec, or a figure from its
-// calibration certificate) and for the noise:
-//   ✓ in spec       |Δ| + reference uncertainty + noise ≤ spec
-//   ≈ within spec   |Δ| ≤ spec, but the reference isn't good enough to prove it
-//   ? unproven      past the spec, but by less than the reference's uncertainty
-//   ✗ out of spec   past the spec by more than the reference could be off
-// When the reference's spec is wider than the tested meter's (a 2700 against a 2002), ≈ is
-// the best that can be shown: the run says so.
+// What it reports is how far each meter is from the reference and the shape of that
+// difference - a constant offset, a scale (gain) difference, one that changes from range to
+// range, or one that bends with voltage (Linearity) - in tables, one row per point.
+//
+// Proving a meter in its own spec isn't the aim: that needs a reference several times better
+// than the meter, which a 6½-digit 2700 isn't for an 8½-digit 2002. Instead the colour of each
+// difference says how it compares with both meters' specs added together (plus the noise):
+// small against that is good agreement; past it, at least one of the two is outside its spec.
 //
 // The phases set the meters up themselves (DC volts, a fixed range per point, as quiet as the
-// run length allows), since the ranges are what's being checked.
+// run length allows), since the ranges are what's being compared.
 public sealed class MeterComparisonTemplate : ProgrammeTemplate
 {
     public const string SourceRole = "source";
@@ -42,16 +41,16 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
 
     public MeterComparisonTemplate()
     {
-        PhaseTypes = [new ZeroPhase(), new PointsPhase(), new StabilityPhase()];
+        PhaseTypes = [new ZeroPhase(), new PointsPhase(), new LinearityPhase(), new StabilityPhase()];
     }
 
     public override string Key => "meter-comparison";
     public override string DisplayName => "Meter comparison";
 
     public override string Description =>
-        "Checks multimeters' DC volts against a reference meter: all read the same voltage together, at points that "
-        + "exercise every range, and each is judged against its own spec, allowing for the reference's. The source's "
-        + "accuracy cancels, so any voltage source will do.";
+        "Compares multimeters' DC volts with a reference meter: all read the same voltage together, and each one's "
+        + "difference from the reference is tabled point by point - offset, scale, range to range, and linearity within "
+        + "a range. The source's accuracy cancels, so any voltage source will do.";
 
     // ------------------------------------------------------------------ settings
 
@@ -79,7 +78,8 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
                 new(Published, "Its published spec"),
                 new(Custom, "My own figure (e.g. from its calibration certificate)"),
             ],
-            Help = "How well the reference's readings are known. Every verdict allows for it.",
+            Help = "How well the reference's readings are known. With the tested meter's spec, it sets the scale the "
+                + "differences are coloured on.",
         },
         new ParameterDefinition
         {
@@ -103,22 +103,22 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
         new RoleDefinition
         {
             Key = ReferenceRole, Label = "Reference meter", Capability = typeof(IMultimeter),
-            Help = "The meter taken as right: the best calibrated one. Its range and integration are set by the programme.",
+            Help = "The meter the others are compared with: the best calibrated one. Its range and integration are set by the programme.",
         },
         new RoleDefinition
         {
             Key = Tested[0].Role, Label = "Meter under test", Capability = typeof(IMultimeter),
-            Help = "Judged against its own spec. Its range and integration are set by the programme.",
+            Help = "Compared with the reference. Its range and integration are set by the programme.",
         },
         new RoleDefinition
         {
             Key = Tested[1].Role, Label = "Second meter under test (optional)", Capability = typeof(IMultimeter), Optional = true,
-            Help = "Checked against the reference at the same time.",
+            Help = "Compared with the reference at the same time.",
         },
         new RoleDefinition
         {
             Key = Tested[2].Role, Label = "Third meter under test (optional)", Capability = typeof(IMultimeter), Optional = true,
-            Help = "Checked against the reference at the same time.",
+            Help = "Compared with the reference at the same time.",
         },
     ];
 
@@ -169,15 +169,23 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
         definition.Roles[ReferenceRole] = reference;
         definition.Roles[Tested[0].Role] = test;
 
-        foreach (var type in PhaseTypes)
+        void Add(string typeKey, string? name = null, params (string Key, string Value)[] settings)
         {
-            var phase = new PhaseDefinition { TypeKey = type.Key, Name = type.DisplayName };
+            var type = FindPhaseType(typeKey)!;
+            var phase = new PhaseDefinition { TypeKey = type.Key, Name = name ?? type.DisplayName };
             foreach (var s in type.Settings)
                 phase.Settings[s.Key] = s.Default;
+            foreach (var (k, v) in settings)
+                phase.Settings[k] = v;
             phase.Channels.Add(new ChannelBinding { Key = ReferenceChannel, Instrument = reference, MeasurementKey = "reading" });
             phase.Channels.Add(new ChannelBinding { Key = Tested[0].Channel, Instrument = test, MeasurementKey = "reading" });
             definition.Phases.Add(phase);
         }
+        Add("zero");
+        Add("points");
+        Add("linearity", "Linearity 1 V", ("span", "1"));
+        Add("linearity", "Linearity 10 V", ("span", "10"));
+        Add("stability");
         return definition;
     }
 
@@ -205,7 +213,7 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
         };
     }
 
-    // ------------------------------------------------------------------ helpers
+    // ------------------------------------------------------------------ formatting
 
     private static ParameterDefinition Number(string key, string label, string unit, string @default,
         double? min = null, double? max = null, string? help = null) =>
@@ -213,11 +221,13 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
 
     private static string N(double v, string format = "0.###") => v.ToString(format, CultureInfo.InvariantCulture);
 
-    internal static string Ppm(double ppm) => (ppm >= 0 ? "+" : "") + N(ppm, "0.0") + " ppm";
+    private static string Signed(double v, string format) => (v >= 0 ? "+" : "") + N(v, format);
 
-    internal static string Micro(double volts) => (volts >= 0 ? "+" : "") + N(volts * 1e6, "0.00") + " µV";
+    internal static string Ppm(double ppm) => Signed(ppm, "0.0") + " ppm";
 
-    internal static string Format(double volts) => Math.Abs(volts) < 1
+    internal static string Micro(double volts) => Signed(volts * 1e6, "0.00") + " µV";
+
+    internal static string Format(double volts) => volts == 0 ? "0 V" : Math.Abs(volts) < 1
         ? N(volts * 1e3, "0.####") + " mV"
         : N(volts, "0.######") + " V";
 
@@ -242,6 +252,26 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
         }
         return points;
     }
+
+    // Table cells: a number shown as text (the number kept for exports), optionally graded.
+    private static ResultCell Cell(string text, double number, ResultGrade grade = ResultGrade.None, double? bar = null) =>
+        new(text, number, grade, bar);
+
+    // How a difference compares with what it's judged on (1 = at it).
+    private static ResultGrade AgreementGrade(double ratio) => ratio switch
+    {
+        <= 1.0 / 3 => ResultGrade.Good,
+        <= 2.0 / 3 => ResultGrade.Fair,
+        <= 1 => ResultGrade.Poor,
+        _ => ResultGrade.Bad,
+    };
+
+    private static ResultCell AgreementCell(double ratio) =>
+        Cell(N(ratio * 100, "0") + " %", ratio * 100, AgreementGrade(ratio), ratio);
+
+    private const string AgreementNote =
+        "The bar is the difference as a share of both meters' specs added together (plus noise): green under a third, "
+        + "amber near it, red past it - at least one of the two is then outside its spec.";
 
     // ------------------------------------------------------------------ the bench (per phase)
 
@@ -284,79 +314,16 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
     internal sealed record Point(double Set, IReadOnlyDictionary<Meter, double> Range, Stat Reference,
         IReadOnlyDictionary<Meter, Stat> Difference);
 
-    internal enum Verdict { InSpec, WithinSpec, Unproven, OutOfSpec }
-
-    // A tested meter at one point: its difference from the reference and what it's judged on (V).
-    internal sealed record Judgement(double Delta, double Level, double Tolerance, double ReferenceUncertainty, double Noise,
-        Verdict Verdict)
+    // A tested meter's difference from the reference at a point, against both meters' specs
+    // added together plus the noise (V). Ratio 1 = at that limit.
+    internal sealed record Agreement(double Delta, double Level, double Limit, double Se)
     {
-        public double FractionOfSpec => Tolerance > 0 ? Math.Abs(Delta) / Tolerance : double.PositiveInfinity;
+        public double Ratio => Limit > 0 ? Math.Abs(Delta) / Limit : double.PositiveInfinity;
 
-        // Test uncertainty ratio: how much tighter the reference is than the spec it judges.
-        public double Tur => ReferenceUncertainty > 0 ? Tolerance / ReferenceUncertainty : double.PositiveInfinity;
+        // Relative to the reading: + where the tested meter reads larger in magnitude.
+        public double Ppm => Delta / Level * 1e6;
 
-        public string Mark => Verdict switch
-        {
-            Verdict.InSpec => "✓",
-            Verdict.WithinSpec => "≈",
-            Verdict.Unproven => "?",
-            _ => "✗",
-        };
-
-        public string Words => Verdict switch
-        {
-            Verdict.InSpec => "✓ in spec",
-            Verdict.WithinSpec => "≈ within spec, but the reference can't prove it",
-            Verdict.Unproven => "? past its spec, but by less than the reference could be off",
-            _ => "✗ out of spec",
-        };
-
-        // In ppm of the level, or in µV at zero where ppm means nothing.
-        public bool AtZero => Math.Abs(Level) < 1e-3;
-
-        public string Amount(double volts) => AtZero ? Micro(volts).TrimStart('+') : N(Math.Abs(volts) / Math.Abs(Level) * 1e6, "0.0") + " ppm";
-
-        public string DeltaText => AtZero ? Micro(Delta) : $"{Ppm(Delta / Level * 1e6)} ({Micro(Delta)})";
-    }
-
-    // What each tested meter got through a phase, for its verdict.
-    internal sealed class Tally
-    {
-        private readonly Dictionary<Meter, List<(string Where, Judgement J)>> _seen = new();
-
-        public void Add(Meter m, string where, Judgement j)
-        {
-            if (!_seen.TryGetValue(m, out var list))
-                _seen[m] = list = [];
-            list.Add((where, j));
-        }
-
-        // Per tested meter, marked with its worst verdict: how many points got each verdict,
-        // and its worst point as a fraction of its spec.
-        public string Summary()
-        {
-            if (_seen.Count == 0)
-                return "Nothing measured.";
-            var parts = _seen.Select(kv =>
-            {
-                var list = kv.Value;
-                string Count(Verdict v) =>
-                    list.Where(x => x.J.Verdict == v).Select(x => x.J).FirstOrDefault() is { } j ? $"{list.Count(x => x.J.Verdict == v)} {j.Mark}" : "";
-                var counts = string.Join(" ",
-                    new[] { Count(Verdict.InSpec), Count(Verdict.WithinSpec), Count(Verdict.Unproven), Count(Verdict.OutOfSpec) }
-                        .Where(s => s.Length > 0));
-                var mark = list.MaxBy(x => x.J.Verdict).J.Mark;
-                var top = list.MaxBy(x => x.J.FractionOfSpec);
-                var delta = top.J.AtZero ? Micro(top.J.Delta) : Ppm(top.J.Delta / top.J.Level * 1e6);
-                var text = $"{mark} {kv.Key.Name}: {counts}; worst {N(top.J.FractionOfSpec * 100, "0")} % of its spec ({delta} at {top.Where})";
-                var weak = list.Count(x => x.J.Tur < 1);
-                if (weak > 0)
-                    text += $"; the reference's own uncertainty is wider than {kv.Key.Name}'s spec at {weak} of {list.Count} points, "
-                        + "so ≈ is the best those can show";
-                return text;
-            });
-            return string.Join(" · ", parts);
-        }
+        public double SePpm => Se / Math.Abs(Level) * 1e6;
     }
 
     internal sealed class Rig
@@ -419,6 +386,11 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
             return spec.Tolerance(volts, fullScale);
         }
 
+        // How far rounding to the display can move a mean: half the larger step either meter shows
+        // on these ranges (V). Averaging noisy readings only makes it less.
+        public double Rounding(Point p, Meter test) =>
+            Math.Max(test.Resolution(p.Range[test]), Reference.Resolution(p.Range[Reference])) / 2;
+
         public async Task PrepareAsync()
         {
             var source = InstrumentRegistry.FindByDriver(Source)?.Model ?? "source";
@@ -427,16 +399,16 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
             foreach (var m in Meters)
             {
                 var done = await m.Driver.PrepareForPrecisionAsync(Volts, Care);
-                var basis = m != Reference
-                    ? $"judged on its {m.Spec(m.Ranges[0].FullScale).Period} spec"
+                var role = m != Reference
+                    ? $"compared with {Reference.Name}, on its {m.Spec(m.Ranges[0].FullScale).Period} spec"
                     : _referencePpm is { } ppm
                         ? $"reference, taken as ±{N(ppm)} ppm of reading + its spec's ppm of range"
                         : $"reference, taken as its {m.Spec(m.Ranges[0].FullScale).Period} spec";
-                _ctx.Log($"{m.Name}: DC volts, {done}; {basis}.");
+                _ctx.Log($"{m.Name}: DC volts, {done}; {role}.");
             }
         }
 
-        private async Task SetRangesAsync(IReadOnlyDictionary<Meter, double> ranges)
+        public async Task SetRangesAsync(IReadOnlyDictionary<Meter, double> ranges)
         {
             foreach (var (meter, fullScale) in ranges)
             {
@@ -482,42 +454,18 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
             return new Point(volts, ranges, Stat.Of(reference), differences.ToDictionary(kv => kv.Key, kv => Stat.Of(kv.Value)));
         }
 
-        // A tested meter's difference at a point against its spec, allowing for the reference.
-        public Judgement Judge(Point p, Meter test)
+        // A tested meter's difference at a point, against both specs added together and the noise.
+        public Agreement Agree(Point p, Meter test)
         {
             var d = p.Difference[test];
             var level = p.Reference.Mean;
-            var tol = test.Spec(p.Range[test]).Tolerance(level, p.Range[test]);
-            var uRef = ReferenceUncertainty(p.Range[Reference], level);
-            var noise = 2 * d.Se + Math.Max(test.Resolution(p.Range[test]), Reference.Resolution(p.Range[Reference]));
-            var a = Math.Abs(d.Mean);
-            var verdict = a + uRef + noise <= tol ? Verdict.InSpec
-                : a <= tol ? Verdict.WithinSpec
-                : a <= tol + uRef + noise ? Verdict.Unproven
-                : Verdict.OutOfSpec;
-            return new Judgement(d.Mean, level, tol, uRef, noise, verdict);
+            var limit = test.Spec(p.Range[test]).Tolerance(level, p.Range[test])
+                + ReferenceUncertainty(p.Range[Reference], level)
+                + 2 * d.Se + Rounding(p, test);
+            return new Agreement(d.Mean, level, limit, d.Se);
         }
 
-        // Records one tested meter's result at a point.
-        public void Report(string where, Point p, Meter test, Tally tally)
-        {
-            var j = Judge(p, test);
-            var range = test.Label(p.Range[test]);
-            var refRange = Reference.Label(p.Range[Reference]);
-            var tur = j.Tur < 1 ? " - wider than the spec" : "";
-            var text = $"{j.DeltaText} · {N(j.FractionOfSpec * 100, "0")} % of its ±{j.Amount(j.Tolerance)} spec on {range} · "
-                + $"reference ±{j.Amount(j.ReferenceUncertainty)} on {refRange}{tur} · {j.Words}";
-            if (j.AtZero)
-                Result($"{where} · {test.Name} {range}", j.Delta, "V", text);
-            else
-                Result($"{where} · {test.Name} {range}", j.Delta / j.Level * 1e6, "ppm", text);
-            tally.Add(test, $"{where} on {range}", j);
-        }
-
-        public void Result(string label, double number, string unit, string text) =>
-            _ctx.SetSummary(LabelledValue.Of(label, number, unit, text));
-
-        public void Note(string label, string text) => _ctx.SetSummary(label, text);
+        public void Table(ResultTable table) => _ctx.SetTable(table);
 
         public void Log(string message) => _ctx.Log(message);
     }
@@ -581,6 +529,8 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
                 return "";
             }
         }
+
+        protected static string Title(Rig rig, Meter test, string what) => $"{test.Name} against {rig.Reference.Name}: {what}";
     }
 
     // ---- Zero: the source at 0 V, the tested meters through their ranges.
@@ -591,7 +541,7 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
         public override string DisplayName => "Zero";
         public override string Description =>
             "The source at 0 V, the reference on its lowest range and each tested meter stepped through its ranges: each "
-            + "range's offset against the reference, judged on the spec's ppm-of-range terms. The source's own zero error cancels.";
+            + "range's offset from the reference. The source's own zero error cancels.";
 
         protected override int EstimatePoints(ArgumentValues s) => 5;
 
@@ -603,22 +553,43 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
             var used = rig.Tests.ToDictionary(m => m, Used);
             var steps = used.Values.Max(u => u.Count);
             var lowest = rig.Reference.Ranges[0].FullScale;
-            var tally = new Tally();
+            var rows = rig.Tests.ToDictionary(m => m, _ => new List<IReadOnlyList<ResultCell>>());
+            var worst = rig.Tests.ToDictionary(m => m, _ => (Ratio: 0.0, Offset: 0.0, Range: ""));
             for (var k = 0; k < steps; k++)
             {
                 double Range(Meter m) => m == rig.Reference ? lowest : used[m][Math.Min(k, used[m].Count - 1)];
                 var label = string.Join(", ", rig.Tests.Where(m => k < used[m].Count).Select(m => $"{m.Name} {m.Label(Range(m))}"));
                 var p = await rig.MeasureAsync(0, $"0 V: {label}", (double)k / steps, Range);
                 foreach (var m in rig.Tests.Where(m => k < used[m].Count))
-                    rig.Report("0 V", p, m, tally);
+                {
+                    var a = rig.Agree(p, m);
+                    var range = m.Label(p.Range[m]);
+                    rows[m].Add(
+                    [
+                        range,
+                        rig.Reference.Label(p.Range[rig.Reference]),
+                        Cell(Signed(a.Delta * 1e6, "0.00"), a.Delta * 1e6, AgreementGrade(a.Ratio)),
+                        Cell("±" + N(a.Se * 1e6, "0.00"), a.Se * 1e6),
+                        AgreementCell(a.Ratio),
+                    ]);
+                    if (a.Ratio >= worst[m].Ratio)
+                        worst[m] = (a.Ratio, a.Delta, range);
+                    rig.Table(new ResultTable($"zero-{m.Channel}", Title(rig, m, "zero"),
+                    [
+                        new("Range"), new("Reference range"), new("Offset difference", "µV"), new("Noise", "µV"),
+                        new("Of combined spec"),
+                    ], rows[m],
+                    "Offset difference: the tested meter's reading minus the reference's with the source at 0 V. "
+                    + "Combined spec here is both meters' offset (ppm-of-range) terms. " + AgreementNote));
+                }
             }
-            var verdict = tally.Summary();
-            rig.Note("Zero verdict", verdict);
-            return verdict;
+            return string.Join("; ", rig.Tests.Select(m =>
+                $"{m.Name}: largest offset difference {Micro(worst[m].Offset)} on {worst[m].Range} "
+                + $"({N(worst[m].Ratio * 100, "0")} % of combined spec)"));
         }
     }
 
-    // ---- Points: the main comparison.
+    // ---- Points: the main comparison, across every range.
 
     private sealed class PointsPhase : ComparisonPhase
     {
@@ -628,9 +599,9 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
         public override string Key => "points";
         public override string DisplayName => "Points";
         public override string Description =>
-            "Each point read by every meter on the range that holds it; each tested meter's difference from the reference "
-            + "against its spec. By default, the full scale of every range of every meter (so each range of each is checked "
-            + "near its top), each at + and −: the ± pair also gives the difference with offsets and thermal EMFs cancelled.";
+            "Each point read by every meter on the range that holds it. By default the full scale of every range of every "
+            + "meter, each at + and −: the ± pair splits the difference into an offset and an offset-free scale difference, "
+            + "so a scale difference that's the same everywhere stands out from one that changes from range to range.";
 
         protected override IReadOnlyList<ParameterDefinition> OwnSettings =>
         [
@@ -649,7 +620,8 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
                     new(Both, "+ and − of each point"),
                     new(Listed, "As listed (the automatic points: positive only)"),
                 ],
-                Help = "+ and − of each point also gives the offset-free difference. A source that can't go negative only does +.",
+                Help = "+ and − of each point separates the offset from the scale difference. A source that can't go "
+                    + "negative only does +.",
             },
         ];
 
@@ -675,6 +647,16 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
             return points;
         }
 
+        // The results for one tested meter, row by row, to judge the shape at the end.
+        private sealed class Track
+        {
+            public List<IReadOnlyList<ResultCell>> Rows { get; } = [];
+            public List<(double Level, double Scale, double ScaleSe, double Offset)> Pairs { get; } = [];
+            public List<(double Level, double Delta)> Singles { get; } = [];
+            public double WorstRatio { get; set; }
+            public string WorstAt { get; set; } = "";
+        }
+
         protected override async Task<string> RunCheckAsync(IPhaseContext ctx, Rig rig)
         {
             var listed = ParsePoints(ctx.Settings["points"]) ?? [];
@@ -693,7 +675,7 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
             if (points.Count == 0)
                 return "Not run: no point within the highest voltage, the source and the meters.";
 
-            var tally = new Tally();
+            var tracks = rig.Tests.ToDictionary(m => m, _ => new Track());
             var total = both ? 2 * points.Count : points.Count;
             var done = 0;
             foreach (var v in points)
@@ -702,29 +684,209 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
                 var magnitude = Math.Abs(v);
                 Func<Meter, double> range = m => m.RangeFor(magnitude);
                 var plus = await rig.MeasureAsync(v, Format(v), (double)done++ / total, range);
-                foreach (var m in rig.Tests)
-                    rig.Report(Format(v), plus, m, tally);
-                if (!both)
-                    continue;
+                var minus = both ? await rig.MeasureAsync(-v, Format(-v), (double)done++ / total, range) : null;
 
-                var minus = await rig.MeasureAsync(-v, Format(-v), (double)done++ / total, range);
-                foreach (var m in rig.Tests)
-                    rig.Report(Format(-v), minus, m, tally);
-
-                // (Δ₊ − Δ₋)/2: the difference with both meters' offsets and thermal EMFs gone;
-                // (Δ₊ + Δ₋)/2: the difference in their offsets.
-                var level = (plus.Reference.Mean - minus.Reference.Mean) / 2;
                 foreach (var m in rig.Tests)
                 {
-                    var gain = (plus.Difference[m].Mean - minus.Difference[m].Mean) / 2 / level * 1e6;
-                    var offset = (plus.Difference[m].Mean + minus.Difference[m].Mean) / 2;
-                    rig.Result($"±{Format(magnitude)} · {m.Name} offset-free", gain, "ppm",
-                        $"{Ppm(gain)} with offsets cancelled · offset difference {Micro(offset)}");
+                    var t = tracks[m];
+                    var ap = rig.Agree(plus, m);
+                    var ranges = $"{m.Label(plus.Range[m])} / {rig.Reference.Label(plus.Range[rig.Reference])}";
+                    if (minus is null)
+                    {
+                        t.Singles.Add((ap.Level, ap.Delta));
+                        t.Rows.Add(
+                        [
+                            Format(v), ranges,
+                            Cell(Signed(ap.Ppm, "0.0"), ap.Ppm, AgreementGrade(ap.Ratio)),
+                            Cell(Signed(ap.Delta * 1e6, "0.00"), ap.Delta * 1e6),
+                            Cell("±" + N(ap.SePpm, "0.0"), ap.SePpm),
+                            AgreementCell(ap.Ratio),
+                        ]);
+                        Worst(t, ap.Ratio, Format(v));
+                    }
+                    else
+                    {
+                        var am = rig.Agree(minus, m);
+                        // (Δ₊ − Δ₋)/2: the difference with offsets and thermal EMFs gone, as a
+                        // scale; (Δ₊ + Δ₋)/2: the difference in offset.
+                        var level = (plus.Reference.Mean - minus.Reference.Mean) / 2;
+                        var scale = (ap.Delta - am.Delta) / 2 / level * 1e6;
+                        var scaleSe = Math.Sqrt(ap.Se * ap.Se + am.Se * am.Se) / 2 / level * 1e6;
+                        var offset = (ap.Delta + am.Delta) / 2;
+                        t.Pairs.Add((level, scale, scaleSe, offset));
+                        var ratio = Math.Max(ap.Ratio, am.Ratio);
+                        t.Rows.Add(
+                        [
+                            "±" + Format(magnitude), ranges,
+                            Cell(Signed(ap.Ppm, "0.0"), ap.Ppm, AgreementGrade(ap.Ratio)),
+                            Cell(Signed(am.Ppm, "0.0"), am.Ppm, AgreementGrade(am.Ratio)),
+                            Cell(Signed(scale, "0.0"), scale),
+                            Cell(Signed(offset * 1e6, "0.00"), offset * 1e6),
+                            Cell("±" + N(Math.Max(ap.SePpm, am.SePpm), "0.0"), Math.Max(ap.SePpm, am.SePpm)),
+                            AgreementCell(ratio),
+                        ]);
+                        Worst(t, ratio, "±" + Format(magnitude));
+                    }
+                    rig.Table(new ResultTable($"points-{m.Channel}", Title(rig, m, "points"), Columns(both), t.Rows,
+                        Shape(t, both) + " " + Legend(both)));
                 }
             }
-            var verdict = tally.Summary();
-            rig.Note("Points verdict", verdict);
-            return verdict;
+            return string.Join("; ", rig.Tests.Select(m => $"{m.Name}: {Shape(tracks[m], both, brief: true)}"));
+        }
+
+        private static void Worst(Track t, double ratio, string at)
+        {
+            if (ratio < t.WorstRatio)
+                return;
+            t.WorstRatio = ratio;
+            t.WorstAt = at;
+        }
+
+        private static IReadOnlyList<ResultColumn> Columns(bool both) => both
+            ?
+            [
+                new("Point"), new("Ranges (test / ref)"), new("Δ at +", "ppm"), new("Δ at −", "ppm"),
+                new("Scale, offset-free", "ppm"), new("Offset", "µV"), new("Noise", "ppm"), new("Of combined spec"),
+            ]
+            : [new("Point"), new("Ranges (test / ref)"), new("Δ", "ppm"), new("Δ", "µV"), new("Noise", "ppm"), new("Of combined spec")];
+
+        private static string Legend(bool both) =>
+            "Δ: the tested meter's reading minus the reference's, relative to the reading (+ where it reads larger in magnitude)."
+            + (both ? " Scale: the ± pair's difference with both meters' offsets and thermal EMFs cancelled; offset: what's left (+ where it reads more positive)." : "")
+            + " " + AgreementNote;
+
+        // What the differences add up to: one scale difference everywhere, or one that changes
+        // from range to range (± points); or a line through them (+ only).
+        private static string Shape(Track t, bool both, bool brief = false)
+        {
+            var worst = $"worst {N(t.WorstRatio * 100, "0")} % of combined spec at {t.WorstAt}";
+            if (both && t.Pairs.Count > 0)
+            {
+                var scales = t.Pairs.Select(p => p.Scale).ToList();
+                var mean = scales.Average();
+                var spread = scales.Max() - scales.Min();
+                // The same everywhere if the spread is within what noise and ~1 ppm of
+                // range-to-range calibration would give.
+                var same = spread <= Math.Max(1, 4 * t.Pairs.Max(p => p.ScaleSe));
+                var offset = t.Pairs.Average(p => p.Offset);
+                if (brief)
+                    return same
+                        ? $"scale {Ppm(mean)} on every range, offset {Micro(offset)}; {worst}"
+                        : $"scale {Ppm(scales.Min())} to {Ppm(scales.Max())} by range, offset {Micro(offset)}; {worst}";
+                return same
+                    ? $"The offset-free difference is the same at every point ({Ppm(mean)}, spread {N(spread, "0.0")} ppm): a plain "
+                      + $"scale difference that holds on every range, plus an offset of about {Micro(offset)}."
+                    : $"The offset-free difference changes from point to point ({Ppm(scales.Min())} to {Ppm(scales.Max())}): the "
+                      + "meters' ranges are scaled differently - compare the rows. Linearity shows the shape within one range.";
+            }
+            if (t.Singles.Count >= 2)
+            {
+                var (a, b) = Fit(t.Singles.Select(s => s.Level).ToList(), t.Singles.Select(s => s.Delta).ToList());
+                return brief
+                    ? $"roughly {Micro(a)} + {Ppm(b * 1e6)} × V; {worst}"
+                    : $"Across the points the difference is roughly {Micro(a)} + {Ppm(b * 1e6)} × V - only roughly, as the ranges "
+                      + "change between points; ± points (a source that goes negative) or Linearity separate them properly.";
+            }
+            return worst;
+        }
+    }
+
+    // Least squares y = a + b x.
+    private static (double A, double B) Fit(IReadOnlyList<double> x, IReadOnlyList<double> y)
+    {
+        var mx = x.Average();
+        var my = y.Average();
+        var den = x.Sum(v => (v - mx) * (v - mx));
+        var b = den == 0 ? 0 : x.Zip(y).Sum(q => (q.First - mx) * (q.Second - my)) / den;
+        return (my - b * mx, b);
+    }
+
+    // ---- Linearity: steps across one range, the meters' ranges fixed.
+
+    private sealed class LinearityPhase : ComparisonPhase
+    {
+        // How far from a straight line counts as a bend: a few ppm of the span is about what a
+        // good 6½-digit meter's own nonlinearity is.
+        private const double AllowancePpmOfSpan = 2;
+
+        public override string Key => "linearity";
+        public override string DisplayName => "Linearity";
+        public override string Description =>
+            "Steps the source across one span (−full scale to +full scale, or 0 to full scale) with every meter held on one "
+            + "range. A straight line through the differences gives the offset and scale difference on those ranges; how far "
+            + "the points stray from it shows whether the difference bends with voltage - one of the meters isn't linear.";
+
+        protected override IReadOnlyList<ParameterDefinition> OwnSettings =>
+        [
+            Number("span", "Full scale", "V", "10", min: 0.001, max: 1100,
+                help: "The largest voltage of the sweep; every meter stays on the range that holds it."),
+            Number("steps", "Steps each way", "", "5", min: 2, max: 50,
+                help: "Points from 0 to full scale (and as many to −full scale, if the source can go negative)."),
+        ];
+
+        protected override int EstimatePoints(ArgumentValues s) => 2 * (int)s.Number("steps") + 1;
+
+        protected override async Task<string> RunCheckAsync(IPhaseContext ctx, Rig rig)
+        {
+            var span = ctx.Settings.Number("span");
+            var steps = ctx.Settings.Integer("steps");
+            if (!rig.CanSource(span))
+                return $"Not run: {Format(span)} is beyond the highest voltage, the source or a meter.";
+            var from = rig.CanSource(-span) ? -steps : 0;
+            var values = Enumerable.Range(from, steps - from + 1).Select(k => span * k / steps).ToList();
+
+            var ranges = rig.Meters.ToDictionary(m => m, m => m.RangeFor(span));
+            var points = new List<Point>();
+            for (var i = 0; i < values.Count; i++)
+                points.Add(await rig.MeasureAsync(values[i], Format(values[i]), (double)i / values.Count, m => ranges[m]));
+
+            var results = new List<string>();
+            foreach (var m in rig.Tests)
+            {
+                var x = points.Select(p => p.Reference.Mean).ToList();
+                var y = points.Select(p => p.Difference[m].Mean).ToList();
+                var (offset, scale) = Fit(x, y);
+                var rows = new List<IReadOnlyList<ResultCell>>();
+                var worst = (Ratio: 0.0, Ppm: 0.0, At: 0.0, LimitPpm: 0.0);
+                for (var i = 0; i < points.Count; i++)
+                {
+                    var p = points[i];
+                    var d = p.Difference[m];
+                    var residual = d.Mean - (offset + scale * x[i]);
+                    var residualPpm = residual / span * 1e6;
+                    var limit = AllowancePpmOfSpan * 1e-6 * span + 3 * d.Se + rig.Rounding(p, m);
+                    var ratio = Math.Abs(residual) / limit;
+                    var grade = ratio switch { <= 0.5 => ResultGrade.Good, <= 1 => ResultGrade.Fair, <= 2 => ResultGrade.Poor, _ => ResultGrade.Bad };
+                    rows.Add(
+                    [
+                        Format(p.Set),
+                        Cell(N(p.Reference.Mean, "0.000000##"), p.Reference.Mean),
+                        Cell(Signed(d.Mean * 1e6, "0.00"), d.Mean * 1e6),
+                        Cell(Signed(residual * 1e6, "0.00"), residual * 1e6),
+                        Cell(Signed(residualPpm, "0.00"), residualPpm, grade, ratio),
+                        Cell("±" + N(d.Se * 1e6, "0.00"), d.Se * 1e6),
+                    ]);
+                    if (ratio >= worst.Ratio)
+                        worst = (ratio, residualPpm, p.Set, limit / span * 1e6);
+                }
+                var linear = worst.Ratio <= 1;
+                var ranges2 = $"{m.Name} on {m.Label(ranges[m])}, {rig.Reference.Name} on {rig.Reference.Label(ranges[rig.Reference])}";
+                var line = $"Straight line through the differences ({ranges2}): offset {Micro(offset)}, scale {Ppm(scale * 1e6)}. ";
+                var verdict = linear
+                    ? $"The points stay within {N(Math.Abs(worst.Ppm), "0.00")} ppm of span of it (the allowance, noise and rounding allow {N(worst.LimitPpm, "0.00")} there): linear - the difference is just that offset and scale."
+                    : $"They stray from it by up to {Ppm(worst.Ppm)} of span (at {Format(worst.At)}), past the {N(AllowancePpmOfSpan)} ppm "
+                      + "allowance and the noise: the difference bends with voltage, so one of the two meters isn't linear on "
+                      + "this range (this can't tell which).";
+                rig.Table(new ResultTable($"linearity-{m.Channel}", Title(rig, m, $"linearity over ±{Format(span)}"),
+                [
+                    new("Set"), new("Reference reads", "V"), new("Δ", "µV"), new("Off the line", "µV"), new("Off the line", "ppm of span"),
+                    new("Noise", "µV"),
+                ], rows,
+                line + verdict + " Bar: the distance from the line against the allowance plus noise."));
+                results.Add($"{m.Name}: offset {Micro(offset)}, scale {Ppm(scale * 1e6)}, "
+                    + (linear ? $"linear within {N(Math.Abs(worst.Ppm), "0.00")} ppm of span" : $"not linear: {Ppm(worst.Ppm)} of span at {Format(worst.At)}"));
+            }
+            return string.Join("; ", results);
         }
     }
 
@@ -770,8 +932,7 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
             if (Math.Abs(volts) >= 30)
                 rig.Log($"Warning: {Format(volts)} on the output - hazardous voltage on the terminals.");
             await rig.Source.SourceVoltsAsync(volts);
-            foreach (var m in rig.Meters)
-                await m.Driver.SetRangeAsync(Volts, m.RangeFor(volts));
+            await rig.SetRangesAsync(rig.Meters.ToDictionary(m => m, m => m.RangeFor(volts)));
             ctx.SetStatus($"{Format(volts)}: settling {rig.Settle.TotalSeconds:0} s", 0);
             await Task.Delay(rig.Settle, ctx.Cancellation);
 
@@ -795,30 +956,37 @@ public sealed class MeterComparisonTemplate : ProgrammeTemplate
             if (t.Count < 3)
                 return "Too few readings to work out a drift.";
 
-            double Slope(IReadOnlyList<double> y)
-            {
-                var mt = t.Average();
-                var my = y.Average();
-                var den = t.Sum(x => (x - mt) * (x - mt));
-                return den == 0 ? 0 : t.Zip(y).Sum(q => (q.First - mt) * (q.Second - my)) / den;
-            }
             var level = Math.Abs(reference.Average());
-            var sourceDrift = Slope(reference) / level * 1e6;
-            rig.Result($"Drift · source + {rig.Reference.Name}", sourceDrift, "ppm/h",
-                $"{Ppm(sourceDrift)}/h, peak-to-peak {N((reference.Max() - reference.Min()) / level * 1e6, "0.0")} ppm (the source's and the reference's together)");
+            double Ppm1(double volts1) => volts1 / level * 1e6;
+            var sourceDrift = Ppm1(Fit(t, reference).B);
+            var rows = new List<IReadOnlyList<ResultCell>>
+            {
+                new ResultCell[]
+                {
+                    $"Source, as {rig.Reference.Name} reads it", "",
+                    Cell(Signed(sourceDrift, "0.00"), sourceDrift),
+                    Cell(N(Ppm1(reference.Max() - reference.Min()), "0.0"), Ppm1(reference.Max() - reference.Min())),
+                },
+            };
             var parts = new List<string>();
             foreach (var m in rig.Tests)
             {
                 var d = differences[m];
-                var drift = Slope(d) / level * 1e6;
-                var scatter = Stat.Of(d).Sd / level * 1e6;
-                rig.Result($"Drift · {m.Name} − {rig.Reference.Name}", drift, "ppm/h",
-                    $"{Ppm(drift)}/h · scatter ±{N(scatter, "0.0")} ppm (1σ of one reading) · mean {Ppm(d.Average() / level * 1e6)}");
-                parts.Add($"{m.Name} {Ppm(drift)}/h against {rig.Reference.Name}, scatter ±{N(scatter, "0.0")} ppm");
+                var drift = Ppm1(Fit(t, d).B);
+                var mean = Ppm1(d.Average());
+                rows.Add(
+                [
+                    $"{m.Name} − {rig.Reference.Name}",
+                    Cell(Signed(mean, "0.0"), mean),
+                    Cell(Signed(drift, "0.00"), drift),
+                    Cell(N(Ppm1(d.Max() - d.Min()), "0.0"), Ppm1(d.Max() - d.Min())),
+                ]);
+                parts.Add($"{m.Name} {Ppm(drift)}/h against {rig.Reference.Name}");
             }
-            var verdict = string.Join("; ", parts);
-            rig.Note("Stability verdict", verdict);
-            return verdict;
+            rig.Table(new ResultTable("stability", $"Stability at {Format(volts)} over {Fmt.Duration(TimeSpan.FromHours(t[^1]))}",
+                [new("Quantity"), new("Mean difference", "ppm"), new("Drift", "ppm/h"), new("Peak-to-peak", "ppm")], rows,
+                "The source's own drift cancels from the differences: a drift in a difference is one of those two meters'."));
+            return string.Join("; ", parts);
         }
     }
 }

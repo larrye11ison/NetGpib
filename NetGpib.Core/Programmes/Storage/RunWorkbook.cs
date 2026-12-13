@@ -81,10 +81,17 @@ public static class RunWorkbook
             Pair(ws, ref row, "Readings", new LabelledValue("", "", phase.Readings, null));
             foreach (var result in phase.Summary)
                 Pair(ws, ref row, result.Label, result, ResultFormat(result.Unit));
+            foreach (var table in phase.Tables)
+                Table(ws, ref row, table);
         }
 
-        ws.Column(1).AdjustToContents();
-        ws.Column(2).AdjustToContents();
+        // Wide enough for labels and table cells; long notes spill into the empty cells beside them.
+        var lastColumn = Math.Max(2, run.Phases.SelectMany(p => p.Tables).Select(t => t.Columns.Count).DefaultIfEmpty(0).Max());
+        for (var c = 1; c <= lastColumn; c++)
+        {
+            ws.Column(c).AdjustToContents();
+            ws.Column(c).Width = Math.Min(ws.Column(c).Width, 48);
+        }
     }
 
     private static void Section(IXLWorksheet ws, ref int row, string title, XLColor fill)
@@ -147,6 +154,59 @@ public static class RunWorkbook
             cell.Value = value.Text;
         }
         row++;
+    }
+
+    private static readonly Dictionary<ResultGrade, XLColor> GradeFill = new()
+    {
+        [ResultGrade.Good] = XLColor.FromHtml("#D5F0DD"),
+        [ResultGrade.Fair] = XLColor.FromHtml("#E9F5CF"),
+        [ResultGrade.Poor] = XLColor.FromHtml("#FFEBC2"),
+        [ResultGrade.Bad] = XLColor.FromHtml("#F9D2D2"),
+    };
+
+    // A result table under its title: a header row (with units), then the rows, numbers kept as
+    // numbers and graded cells filled in their grade's colour.
+    private static void Table(IXLWorksheet ws, ref int row, ResultTable table)
+    {
+        row++;
+        ws.Cell(row, 1).Value = table.Title;
+        ws.Cell(row, 1).Style.Font.Bold = true;
+        row++;
+        for (var c = 0; c < table.Columns.Count; c++)
+        {
+            var column = table.Columns[c];
+            var cell = ws.Cell(row, c + 1);
+            cell.Value = string.IsNullOrEmpty(column.Unit) ? column.Header : $"{column.Header} ({column.Unit})";
+            cell.Style.Font.Bold = true;
+            cell.Style.Fill.BackgroundColor = SubsectionFill;
+        }
+        row++;
+        foreach (var cells in table.Rows)
+        {
+            for (var c = 0; c < cells.Count && c < table.Columns.Count; c++)
+            {
+                var value = cells[c];
+                var cell = ws.Cell(row, c + 1);
+                if (value.Number is { } number && double.IsFinite(number))
+                {
+                    cell.Value = number;
+                    cell.Style.NumberFormat.Format = "0.####";
+                }
+                else
+                {
+                    cell.Value = value.Text;
+                }
+                if (GradeFill.TryGetValue(value.Grade, out var fill))
+                    cell.Style.Fill.BackgroundColor = fill;
+            }
+            row++;
+        }
+        if (!string.IsNullOrWhiteSpace(table.Note))
+        {
+            ws.Cell(row, 1).Value = table.Note;
+            ws.Cell(row, 1).Style.Font.Italic = true;
+            row++;
+        }
     }
 
     // ------------------------------------------------------------------ readings

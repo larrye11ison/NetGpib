@@ -120,6 +120,11 @@ else
                 </div>
             }
 
+            @foreach (var table in phase.Tables)
+            {
+                <ResultTableView Table="table" />
+            }
+
             @if (_samplesLoaded)
             {
                 <PhaseGraph Phase="phase" />
