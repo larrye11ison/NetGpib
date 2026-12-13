@@ -28,8 +28,6 @@ A browser-based bench controller for GPIB test equipment. It runs on a Raspberry
 ## Supported instruments
 
 * **DC power supply** 
-	* HP / Agilent / Keysight
-		* 66332A
   * Sorensen
     * DLM 20-30
 * **DC voltage/current standard**
