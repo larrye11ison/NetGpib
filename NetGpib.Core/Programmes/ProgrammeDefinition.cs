@@ -48,7 +48,7 @@ public sealed record InstrumentRef(int Address, string DefinitionKey)
     public InstrumentDefinition? Definition => InstrumentRegistry.FindByKey(DefinitionKey);
 
     [JsonIgnore]
-    public string ShortLabel => $"{Definition?.ShortName ?? DefinitionKey} @{Address}";
+    public string ShortLabel => $"{Definition?.ShortName ?? DefinitionKey} @{NetGpib.Core.Gpib.GpibAddress.ShortLabel(Address)}";
 }
 
 public sealed class PhaseDefinition

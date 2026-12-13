@@ -25,7 +25,7 @@
                     <input type="checkbox" checked="@View.Plotted.Contains(source.Address)"
                            @onchange="e => TogglePlotted(source.Address, e.Value is true)" />
                     <span>@ShortName(source.Name)</span>
-                    <span class="addr-chip">@source.Address</span>
+                    <span class="addr-chip">@GpibAddress.ShortLabel(source.Address)</span>
                 </label>
             }
         </div>

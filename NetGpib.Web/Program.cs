@@ -11,13 +11,20 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 
-// One physical GPIB adapter -> singletons. GpibTransport initializes lazily on first real
-// use, so this is safe to register even when running off the Pi (e.g. UI layout iteration).
-builder.Services.AddSingleton<GpibTransport>();
-builder.Services.AddSingleton(_ => new InstrumentAssignmentStore(
+// The GPIB buses (adapters) on the Pi, kept in gpib.json beside the app: written by the
+// Adapters page, and not part of the build, so deploying doesn't overwrite it. Without it,
+// just the 82357B as bus 0. Each bus connects lazily on first real use, so this is safe to
+// register even when running off the Pi (e.g. UI layout iteration).
+var gpibConfig = new GpibConfigStore(Path.Combine(builder.Environment.ContentRootPath, "gpib.json"));
+builder.Services.AddSingleton(gpibConfig);
+builder.Services.AddSingleton(_ => new GpibTransport(gpibConfig.Buses));
+builder.Services.AddSingleton<AdapterDiscovery>();
+// The instruments, by the nicknames they were given (instruments.json; made the first time from
+// the older instrument-assignments.json, which is left as it was).
+builder.Services.AddSingleton(_ => new InstrumentBook(
+    Path.Combine(builder.Environment.ContentRootPath, "instruments.json"),
     Path.Combine(builder.Environment.ContentRootPath, "instrument-assignments.json")));
 builder.Services.AddSingleton<GpibBusScanner>();
-builder.Services.AddSingleton<InstrumentConfirmationTracker>();
 // Every reading recorded, shared by all browser sessions and kept on disk across restarts;
 // each session has its own view of it (what the graph shows).
 builder.Services.AddSingleton(_ => new NetGpib.Web.Components.Graph.MeasurementStore(
@@ -37,6 +44,9 @@ builder.Services.AddSingleton(sp => ProgrammeRunner.ForBus(
     Path.Combine(builder.Environment.ContentRootPath, "runs")));
 
 var app = builder.Build();
+
+// Created now so it follows adapters going offline from the start (see GpibBusScanner).
+app.Services.GetRequiredService<GpibBusScanner>();
 
 // Configure the HTTP request pipeline.
 if (!app.Environment.IsDevelopment())

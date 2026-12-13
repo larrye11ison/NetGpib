@@ -80,6 +80,16 @@ internal static class GpibTimeout
     public const int T100s = 15;
     public const int T300s = 16;
     public const int T1000s = 17;
+
+    // The code as a duration (TNone: no timeout, as long as possible), for adapters that take
+    // milliseconds: 1, 3, 10, 30 ... from 10 µs up.
+    public static double ToMilliseconds(int code)
+    {
+        if (code <= TNone)
+            return double.PositiveInfinity;
+        var us = (code % 2 == 1 ? 10.0 : 30.0) * Math.Pow(10, (code - 1) / 2);
+        return us / 1000.0;
+    }
 }
 
 // Bit numbers from enum ibsta_bit_numbers / ibsta_bits in gpib.h.

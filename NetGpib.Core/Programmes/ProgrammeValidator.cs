@@ -113,7 +113,7 @@ public static class ProgrammeValidator
         }
 
         foreach (var clash in p.UsedInstruments().GroupBy(i => i.Address).Where(g => g.Count() > 1))
-            problems.Add($"GPIB {clash.Key} is used as more than one instrument type ({string.Join(", ", clash.Select(i => i.ShortLabel))}).");
+            problems.Add($"{NetGpib.Core.Gpib.GpibAddress.Label(clash.Key)} is used as more than one instrument type ({string.Join(", ", clash.Select(i => i.ShortLabel))}).");
 
         return problems;
     }

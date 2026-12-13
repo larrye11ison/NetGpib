@@ -14,7 +14,8 @@ public sealed class RunDatabase : IDisposable
 {
     public const string FileName = "run.db";
     // 2: result_tables (a phase's results as tables, one JSON document each).
-    private const int SchemaVersion = 2;
+    // 3: instruments (which physical instruments were used: name, serial number, *IDN?, where).
+    private const int SchemaVersion = 3;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     private readonly SqliteConnection _connection;
@@ -52,6 +53,9 @@ public sealed class RunDatabase : IDisposable
             CREATE TABLE summary (phase INTEGER NOT NULL, ord INTEGER NOT NULL, label TEXT NOT NULL, text TEXT, number REAL, unit TEXT);
             CREATE TABLE result_tables (phase INTEGER NOT NULL, ord INTEGER NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL, json TEXT NOT NULL);
             CREATE TABLE events (time TEXT NOT NULL, is_error INTEGER NOT NULL, message TEXT NOT NULL);
+            CREATE TABLE instruments (
+                ord INTEGER NOT NULL, nickname TEXT, model TEXT NOT NULL, serial TEXT, idn TEXT,
+                adapter TEXT, bus INTEGER NOT NULL, pad INTEGER NOT NULL, address INTEGER NOT NULL, identified_by TEXT NOT NULL);
             """);
 
         var p = run.Definition;
@@ -64,6 +68,16 @@ public sealed class RunDatabase : IDisposable
             ("$delay", p.FirstReadingDelaySeconds), ("$json", ProgrammeJson.Serialize(p)));
         var db = new RunDatabase(connection);
         db.WriteSettings(null, run.Settings);
+        var ord = 0;
+        foreach (var i in run.Instruments)
+        {
+            Execute(connection, """
+                INSERT INTO instruments (ord, nickname, model, serial, idn, adapter, bus, pad, address, identified_by)
+                VALUES ($ord, $nickname, $model, $serial, $idn, $adapter, $bus, $pad, $address, $by)
+                """,
+                ("$ord", ord++), ("$nickname", i.Nickname), ("$model", i.Model), ("$serial", i.Serial), ("$idn", i.Idn),
+                ("$adapter", i.Adapter), ("$bus", i.Bus), ("$pad", i.Pad), ("$address", i.Address), ("$by", i.IdentifiedBy));
+        }
         return db;
     }
 
@@ -268,6 +282,7 @@ public sealed class RunDatabase : IDisposable
                 });
             }
         run.Settings = settings.GetValueOrDefault(-1) ?? [];
+        run.Instruments = ReadInstruments(c);
 
         using (var r = Query(c, "SELECT time, is_error, message FROM events ORDER BY rowid"))
             while (r.Read())
@@ -368,6 +383,20 @@ public sealed class RunDatabase : IDisposable
         return result;
     }
 
+    // Runs from before schema 3 have no instruments table.
+    private static List<RunInstrument> ReadInstruments(SqliteConnection c)
+    {
+        var result = new List<RunInstrument>();
+        using (var check = Query(c, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'instruments'"))
+            if (!check.Read())
+                return result;
+        using var r = Query(c, "SELECT nickname, model, serial, idn, adapter, bus, pad, address, identified_by FROM instruments ORDER BY ord");
+        while (r.Read())
+            result.Add(new RunInstrument(r.IsDBNull(0) ? null : r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
+                r.IsDBNull(3) ? null : r.GetString(3), r.IsDBNull(4) ? null : r.GetString(4), r.GetInt32(5), r.GetInt32(6), r.GetInt32(7), r.GetString(8)));
+        return result;
+    }
+
     // Runs from before schema 2 have no result_tables.
     private static Dictionary<int, List<ResultTable>> ReadTables(SqliteConnection c)
     {
@@ -433,6 +462,11 @@ public sealed class RunDatabase : IDisposable
     }
 }
 
+// One instrument a run used, as it was when the run started: its name, what it said it was
+// (*IDN?, which includes the firmware version), and where it was. IdentifiedBy: how it was known
+// to be that instrument ("serial number", "confirmed", "unconfirmed", "unnamed").
+public sealed record RunInstrument(string? Nickname, string Model, string? Serial, string? Idn, string? Adapter, int Bus, int Pad, int Address, string IdentifiedBy);
+
 public sealed class StoredRun
 {
     public Guid Id { get; init; }
@@ -447,6 +481,7 @@ public sealed class StoredRun
     public double FirstReadingDelaySeconds { get; init; }
     public required string ProgrammeJson { get; init; }
     public List<LabelledValue> Settings { get; set; } = [];
+    public List<RunInstrument> Instruments { get; set; } = [];
     public List<StoredPhase> Phases { get; } = [];
     public List<RunEvent> Events { get; } = [];
 }

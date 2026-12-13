@@ -117,7 +117,7 @@ public sealed class InstrumentStream : IServiceRequestHandler
         {
             await ApplyAsync().ConfigureAwait(false);
             if (_suspended)
-                throw new InvalidOperationException(Error ?? $"GPIB {Address} isn't answering.");
+                throw new InvalidOperationException(Error ?? $"{GpibAddress.Label(Address)} isn't answering.");
             if (Mode == StreamMode.Triggered)
             {
                 await _transport.ExecuteForHandlerAsync(Address, s =>
@@ -133,13 +133,13 @@ public sealed class InstrumentStream : IServiceRequestHandler
             }
             else if (Mode == StreamMode.Off)
             {
-                throw new InvalidOperationException(Error ?? $"GPIB {Address} isn't streaming.");
+                throw new InvalidOperationException(Error ?? $"{GpibAddress.Label(Address)} isn't streaming.");
             }
             return await waiter.Task.WaitAsync(timeout, cancellation).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            throw new TimeoutException($"No reading from GPIB {Address} within {timeout.TotalSeconds:0.#} s.");
+            throw new TimeoutException($"No reading from {GpibAddress.Label(Address)} within {timeout.TotalSeconds:0.#} s.");
         }
         finally
         {
@@ -205,8 +205,8 @@ public sealed class InstrumentStream : IServiceRequestHandler
                 {
                     _transport.UnregisterHandler(Address, this);
                     var message = desired == StreamMode.Off
-                        ? $"Couldn't put GPIB {Address} back to normal: {ex.Message}"
-                        : $"Couldn't start readings from GPIB {Address}: {ex.Message}";
+                        ? $"Couldn't put {GpibAddress.Label(Address)} back to normal: {ex.Message}"
+                        : $"Couldn't start readings from {GpibAddress.Label(Address)}: {ex.Message}";
                     SetError(message);
                     FailWaiters(new InvalidOperationException(message, ex));
                     return;
@@ -285,7 +285,7 @@ public sealed class InstrumentStream : IServiceRequestHandler
             _suspended = true;
             _triggerPending = false;
             _nextProbe = DateTimeOffset.Now + ProbeInterval;
-            var message = $"GPIB {Address} isn't answering (switched off or disconnected?). "
+            var message = $"{GpibAddress.Label(Address)} isn't answering (switched off or disconnected?). "
                 + $"Checking every {ProbeInterval.TotalSeconds:0} s; readings carry on when it's back.";
             SetError(message);
             FailWaiters(new InvalidOperationException(message, error));
@@ -310,7 +310,7 @@ public sealed class InstrumentStream : IServiceRequestHandler
         _suspended = false;
         _failures = 0;
         _expectingSince = DateTimeOffset.Now;
-        SetError($"GPIB {Address} is answering again - setting it up.");
+        SetError($"{GpibAddress.Label(Address)} is answering again - setting it up.");
         // A failure here counts towards suspending it again. In triggered mode the next
         // ReadAsync triggers it (waiters were failed when it was suspended).
         _protocol.Rearm(session);

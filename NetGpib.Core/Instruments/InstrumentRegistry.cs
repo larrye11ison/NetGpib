@@ -26,7 +26,8 @@ public static class InstrumentRegistry
             IdnMatch = SorensenDlm2030.MatchesIdn,
             CreateDriver = (transport, pad) => new SorensenDlm2030(transport, pad),
             DriverType = typeof(SorensenDlm2030),
-            Catalog = InstrumentCatalogs.ForSorensenDlm(20, 30),        },
+            Catalog = InstrumentCatalogs.ForSorensenDlm(20, 30),
+        },
         new InstrumentDefinition
         {
             Key = "keithley-2420",
