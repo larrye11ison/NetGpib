@@ -27,17 +27,29 @@ A browser-based bench controller for GPIB test equipment. It runs on a Raspberry
 
 ## Supported instruments
 
-| Instrument | Kind |
-|---|---|
-| Agilent 34401A | Multimeter |
-| Agilent 66332A | DC power supply |
-| Fluke 45 | Dual-display multimeter |
-| HP 3478A | Multimeter |
-| Keithley 199 (+ 1992 scanner) | Multimeter |
-| Keithley 2001 / 2002 | Multimeters |
-| Keithley 2700 (+ 77xx cards) | Multimeter / data acquisition |
-| Keithley 2420 | SourceMeter (SMU) |
-| Krohn-Hite / EDC 522 | DC voltage/current standard |
+* **DC power supply** 
+	* HP / Agilent / Keysight
+		* 66332A
+  * Sorensen
+    * DLM 20-30
+* **DC voltage/current standard**
+	* Krohn-Hite / EDC
+		* 522 
+* **Multimeter**
+	* Fluke
+		* 45 
+	* HP / Agilent / Keysight
+		* 3478A
+		* 34401A
+	* Keithley / Tektronix
+		* 199 (+ 1992 scanner card)
+		* Keithley 2700 (+ 77xx cards)
+		* 2001 / 2002
+* **SMU / Dynamic Source**
+  * Keithley
+	  * 2420
+  * HP / Agilent / Keysight
+    * 66332A
 
 Instruments are defined in code (`NetGpib.Core/Instruments/InstrumentRegistry.cs`). Adding one means writing a driver, a catalog entry and a bench card.
 
