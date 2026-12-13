@@ -39,15 +39,12 @@ A browser-based bench controller for GPIB test equipment. It runs on a Raspberry
 	* Fluke
 		* 45 
 	* HP / Agilent / Keysight
-		* 3478A
-		* 34401A
+		* 3478A, 34401A
 	* Keithley / Tektronix
-		* 199 (+ 1992 scanner card)
-		* Keithley 2700 (+ 77xx cards)
-		* 2001 / 2002
+		* 199 (+ 1992 scanner card), 2700 (+ 77xx cards), 2001, 2002
 * **SMU / Dynamic Source**
   * Keithley
-	  * 2420
+    * 2420
   * HP / Agilent / Keysight
     * 66332A
 
