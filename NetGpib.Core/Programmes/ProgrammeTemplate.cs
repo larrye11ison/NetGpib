@@ -212,6 +212,10 @@ public interface IPhaseContext
 
     void SetSummary(string label, string value) => SetSummary(new LabelledValue(label, value));
 
+    // A table of results (replacing the phase's table with the same key), for results that are
+    // the same few quantities at many points.
+    void SetTable(ResultTable table);
+
     void Log(string message);
 }
 
@@ -234,6 +238,7 @@ public static class ProgrammeTemplates
         new Battery.BatteryTestTemplate(),
         new Calibrator.CalibratorCheckTemplate(Calibrator.CalibratorCheckTemplate.Flavour.Voltage),
         new Calibrator.CalibratorCheckTemplate(Calibrator.CalibratorCheckTemplate.Flavour.Current),
+        new MeterComparison.MeterComparisonTemplate(),
     ];
 
     public static ProgrammeTemplate? Find(string? key) => All.FirstOrDefault(t => t.Key == key);

@@ -513,6 +513,12 @@ public sealed class ProgrammeRunner
 
         public void SetSummary(LabelledValue value) => _record.SetSummary(value);
 
+        public void SetTable(ResultTable table)
+        {
+            _record.SetTable(table);
+            _run.RaiseChanged();
+        }
+
         public void Log(string message) => _run.Log(message);
     }
 }

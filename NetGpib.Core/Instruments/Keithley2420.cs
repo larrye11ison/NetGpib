@@ -53,7 +53,7 @@ public sealed record Keithley2420State(
 //
 // As an IPowerSupply it's a voltage source with a current limit (its compliance) - which,
 // being a 4-quadrant SMU, also sinks: 0 V with a 1 A limit discharges a battery at 1 A.
-public sealed class Keithley2420 : ScpiInstrumentDriver, IPowerSupply, IStreamingInstrument
+public sealed class Keithley2420 : ScpiInstrumentDriver, IPowerSupply, IVoltageSource, IStreamingInstrument
 {
     public Keithley2420(GpibTransport transport, int address) : base(transport, address)
     {
@@ -245,6 +245,24 @@ public sealed class Keithley2420 : ScpiInstrumentDriver, IPowerSupply, IStreamin
 
     public async Task<ElectricCurrent> GetCurrentSetpointAsync() =>
         ElectricCurrent.FromAmperes(await QueryDoubleAsync(":SENS:CURR:PROT?"));
+
+    // ------------------------------------------------------------------ IVoltageSource
+
+    // The current limit a voltage is sourced with: plenty for meters' inputs and other
+    // high-impedance loads, small enough to be harmless into anything else.
+    public const double VoltageSourceCurrentLimit = 1e-3;
+
+    public double MaxSourceVolts => MaxVolts;
+
+    public bool CanSourceNegative => true;
+
+    public async Task SourceVoltsAsync(double volts)
+    {
+        await SetSourceAsync(SmuSource.Voltage, volts, VoltageSourceCurrentLimit, range: null);
+        await SetOutputEnabledAsync(true);
+    }
+
+    public Task SourceOffAsync() => SetOutputEnabledAsync(false);
 
     public StreamProtocol CreateStreamProtocol() => new Keithley2420StreamProtocol(Address);
 }

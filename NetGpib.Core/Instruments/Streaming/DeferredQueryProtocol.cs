@@ -43,6 +43,12 @@ public class DeferredQueryProtocol : StreamProtocol
 
     public override TimeSpan Patience { get; }
 
+    // Cancel an outstanding query by reading its answer and throwing it away, instead of with a
+    // device clear - for instruments where a device clear does more than flush the I/O (on the
+    // Sorensen DLM's M9 interface it resets the supply to its power-on state: 0 V, 0 A).
+    // Costs one measurement's time per cancel.
+    public bool CancelByReading { get; init; }
+
     protected override void Apply(GpibSession session, StreamMode mode)
     {
         Cancel(session);
@@ -131,6 +137,20 @@ public class DeferredQueryProtocol : StreamProtocol
             return;
         _outstanding = false;
         _answers.Clear();
-        session.Clear();
+        if (!CancelByReading)
+        {
+            session.Clear();
+            return;
+        }
+
+        try
+        {
+            session.Read();
+        }
+        catch (GpibException)
+        {
+            // No answer came (it was already read, or the instrument dropped the query): there's
+            // nothing left to be mistaken for the next reply either way.
+        }
     }
 }

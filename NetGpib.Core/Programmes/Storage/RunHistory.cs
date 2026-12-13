@@ -63,6 +63,8 @@ public static class RunHistory
             };
             foreach (var s in p.Summary)
                 phase.SetSummary(s);
+            foreach (var t in p.Tables)
+                phase.SetTable(t);
             if (p.Outcome != PhaseOutcome.Running)
                 phase.End(p.Outcome, p.EndReason, p.Ended);
             run.AddPhase(phase);

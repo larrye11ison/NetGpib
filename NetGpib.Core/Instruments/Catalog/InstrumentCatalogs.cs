@@ -67,6 +67,59 @@ public static class InstrumentCatalogs
 
     private static Agilent66332A Psu(IInstrumentDriver d) => (Agilent66332A)d;
 
+    // ---------------------------------------------------------------- Sorensen DLM
+
+    public static InstrumentCatalog ForSorensenDlm(double maxVolts, double maxAmps) => new(
+    [
+        new InstrumentCommand
+        {
+            Key = "output",
+            Label = "Output on/off",
+            Parameters = [Toggle("on", "Output on")],
+            Execute = (d, a, _) => Dlm(d).SetOutputEnabledAsync(a.Toggle("on")),
+        },
+        new InstrumentCommand
+        {
+            Key = "voltage",
+            Label = "Set voltage",
+            Parameters = [Number("volts", "Voltage", "V", 0, maxVolts, "0")],
+            Execute = (d, a, _) => Dlm(d).SetVoltageAsync(ElectricPotential.FromVolts(a.Number("volts"))),
+        },
+        new InstrumentCommand
+        {
+            Key = "current",
+            Label = "Set current limit",
+            Parameters = [Number("amps", "Current limit", "A", 0, maxAmps, "1")],
+            Execute = (d, a, _) => Dlm(d).SetCurrentAsync(ElectricCurrent.FromAmperes(a.Number("amps"))),
+        },
+        new InstrumentCommand
+        {
+            Key = "ovp",
+            Label = "Set overvoltage protection",
+            Help = "The output shuts down if it goes above this.",
+            Parameters = [Number("volts", "OVP", "V", 0, maxVolts * 1.1, (maxVolts * 1.1).ToString("R", CultureInfo.InvariantCulture))],
+            Execute = (d, a, _) => Dlm(d).SetOvpAsync(ElectricPotential.FromVolts(a.Number("volts"))),
+        },
+    ],
+    [
+        new InstrumentMeasurement
+        {
+            Key = "voltage",
+            Label = "Voltage",
+            Unit = "V",
+            Read = async d => (await Dlm(d).MeasureVoltageAsync()).Volts,
+        },
+        new InstrumentMeasurement
+        {
+            Key = "current",
+            Label = "Current",
+            Unit = "A",
+            Read = async d => (await Dlm(d).MeasureCurrentAsync()).Amperes,
+        },
+    ]);
+
+    private static SorensenDlm Dlm(IInstrumentDriver d) => (SorensenDlm)d;
+
     // ---------------------------------------------------------------- Keithley 2420
 
     private static IReadOnlyList<ParameterChoice> SmuRangeChoices(SmuSource source) =>

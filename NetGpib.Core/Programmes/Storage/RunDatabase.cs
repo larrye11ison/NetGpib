@@ -13,7 +13,8 @@ namespace NetGpib.Core.Programmes.Storage;
 public sealed class RunDatabase : IDisposable
 {
     public const string FileName = "run.db";
-    private const int SchemaVersion = 1;
+    // 2: result_tables (a phase's results as tables, one JSON document each).
+    private const int SchemaVersion = 2;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     private readonly SqliteConnection _connection;
@@ -49,6 +50,7 @@ public sealed class RunDatabase : IDisposable
                 phase INTEGER NOT NULL, ord INTEGER NOT NULL, key TEXT NOT NULL, label TEXT NOT NULL,
                 unit TEXT NOT NULL, column_name TEXT NOT NULL, PRIMARY KEY (phase, ord));
             CREATE TABLE summary (phase INTEGER NOT NULL, ord INTEGER NOT NULL, label TEXT NOT NULL, text TEXT, number REAL, unit TEXT);
+            CREATE TABLE result_tables (phase INTEGER NOT NULL, ord INTEGER NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL, json TEXT NOT NULL);
             CREATE TABLE events (time TEXT NOT NULL, is_error INTEGER NOT NULL, message TEXT NOT NULL);
             """);
 
@@ -155,6 +157,12 @@ public sealed class RunDatabase : IDisposable
         var summary = phase.Summary;
         for (var i = 0; i < summary.Count; i++)
             InsertValue("summary", phase.Index, i, summary[i], tx);
+        Execute(_connection, "DELETE FROM result_tables WHERE phase = $phase", tx, ("$phase", phase.Index));
+        var tables = phase.Tables;
+        for (var i = 0; i < tables.Count; i++)
+            Execute(_connection, "INSERT INTO result_tables VALUES ($phase, $ord, $key, $title, $json)", tx,
+                ("$phase", phase.Index), ("$ord", i), ("$key", tables[i].Key), ("$title", tables[i].Title),
+                ("$json", ProgrammeJson.Serialize(tables[i])));
         tx.Commit();
         _summaryWritten[phase.Index] = DateTime.UtcNow;
     }
@@ -229,6 +237,7 @@ public sealed class RunDatabase : IDisposable
 
         var settings = ReadValues(c, "settings");
         var summaries = ReadValues(c, "summary");
+        var tables = ReadTables(c);
         var channels = new Dictionary<int, List<StoredChannel>>();
         using (var r = Query(c, "SELECT phase, key, label, unit, column_name FROM channels ORDER BY phase, ord"))
             while (r.Read())
@@ -255,6 +264,7 @@ public sealed class RunDatabase : IDisposable
                     Channels = channels.GetValueOrDefault(idx) ?? [],
                     Settings = settings.GetValueOrDefault(idx) ?? [],
                     Summary = summaries.GetValueOrDefault(idx) ?? [],
+                    Tables = tables.GetValueOrDefault(idx) ?? [],
                 });
             }
         run.Settings = settings.GetValueOrDefault(-1) ?? [];
@@ -358,6 +368,20 @@ public sealed class RunDatabase : IDisposable
         return result;
     }
 
+    // Runs from before schema 2 have no result_tables.
+    private static Dictionary<int, List<ResultTable>> ReadTables(SqliteConnection c)
+    {
+        var result = new Dictionary<int, List<ResultTable>>();
+        using (var check = Query(c, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'result_tables'"))
+            if (!check.Read())
+                return result;
+        using var r = Query(c, "SELECT phase, json FROM result_tables ORDER BY phase, ord");
+        while (r.Read())
+            if (ProgrammeJson.Deserialize<ResultTable>(r.GetString(1)) is { } table)
+                (result.TryGetValue(r.GetInt32(0), out var list) ? list : result[r.GetInt32(0)] = []).Add(table);
+        return result;
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private static SqliteConnection OpenRead(string path)
@@ -443,6 +467,7 @@ public sealed class StoredPhase
     public required List<StoredChannel> Channels { get; init; }
     public required List<LabelledValue> Settings { get; init; }
     public required List<LabelledValue> Summary { get; init; }
+    public List<ResultTable> Tables { get; init; } = [];
 }
 
 public sealed record StoredChannel(string Key, string Label, string Unit, string Column);

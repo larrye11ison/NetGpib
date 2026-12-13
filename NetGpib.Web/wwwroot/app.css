@@ -23,6 +23,8 @@
 
     --ok-bg:         light-dark(#dcf3e3, #133022);
     --ok-fg:         light-dark(#16643a, #6fdc9a);
+    --fair-bg:       light-dark(#ecf6d6, #212d12);
+    --fair-fg:       light-dark(#4b6b0c, #b5dc6a);
     --warn-bg:       light-dark(#fff1cc, #3a2e0c);
     --warn-fg:       light-dark(#7a5300, #f3c552);
     --warn-border:   light-dark(#e8b730, #6b5414);
@@ -457,7 +459,12 @@ input[type=checkbox] { width: 1rem; height: 1rem; accent-color: var(--accent); m
     letter-spacing: 0.08em;
     color: var(--lcd-dim);
 }
+.lcd-left { display: flex; gap: 0.6em; min-width: 0; }
 .lcd-mode { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Lit annunciator (CV / CC): bright against the dim mode text; the slot stays 2 characters
+   wide when empty. A fault in it takes the fault colour. */
+.lcd-badge { flex: none; min-width: 2ch; color: var(--lcd-fg); }
+.lcd.is-fault .lcd-badge { color: var(--lcd-fault); }
 .lcd-main {
     display: flex;
     align-items: baseline;
@@ -874,6 +881,45 @@ input[type=text].num-input { width: 5.5rem; }
 .summary-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .summary-chip { padding: 0.35rem 0.65rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .run-events { margin-top: 0.5rem; }
+
+/* Result tables: a phase's results at many points */
+.result-table { display: flex; flex-direction: column; gap: 0.35rem; }
+.result-table-title { font-weight: 600; }
+.result-table-scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.result-table table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+.result-table th {
+    text-align: left; font-weight: 600; color: var(--muted); background: var(--surface-2);
+    padding: 0.4rem 0.65rem; border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+.result-table td { padding: 0.3rem 0.65rem; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.result-table tbody tr:last-child td { border-bottom: none; }
+.result-table tbody tr:hover td { background: var(--surface-2); }
+.result-table td.num { font-family: var(--mono); text-align: right; font-variant-numeric: tabular-nums; }
+.result-table th { vertical-align: bottom; text-align: center; }
+.result-header { display: block; }
+/* The unit sits on its own line under the header, smaller and lighter, so "Δ at +" and "ppm" don't run together. */
+.result-unit { display: block; font-weight: 400; font-size: 0.8em; color: var(--faint); margin-top: 0.05rem; }
+.result-table-note { margin: 0; color: var(--muted); font-size: 0.875rem; max-width: 90ch; }
+.result-icon { display: inline-block; width: 1.1em; text-align: center; margin-right: 0.25rem; font-family: var(--font); }
+
+.result-table td.grade-good { background: var(--ok-bg); color: var(--ok-fg); }
+.result-table td.grade-fair { background: var(--fair-bg); color: var(--fair-fg); }
+.result-table td.grade-poor { background: var(--warn-bg); color: var(--warn-fg); }
+.result-table td.grade-bad  { background: var(--danger-bg); color: var(--danger); font-weight: 600; }
+.result-table tbody tr:hover td[class*="grade-"] { filter: brightness(0.97); }
+
+/* A bar to the limit: full at 100 %, a hatched end past it. */
+.result-bar {
+    position: relative; display: inline-block; vertical-align: middle; width: 5rem; height: 0.5rem;
+    margin-right: 0.5rem; border-radius: 999px; background: color-mix(in srgb, currentColor 15%, transparent);
+}
+/* A fixed slot for the number beside a bar ("100 %" fits), so bars line up whatever its digit count. */
+.result-bar-text { display: inline-block; min-width: 5ch; text-align: right; }
+.result-bar-fill { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: currentColor; }
+.result-bar-over {
+    position: absolute; top: -0.15rem; bottom: -0.15rem; right: -0.45rem; width: 0.45rem; border-radius: 2px;
+    background: repeating-linear-gradient(135deg, currentColor 0 2px, transparent 2px 4px);
+}
 
 /* Settings worked out from other settings ("auto") */
 .field-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }

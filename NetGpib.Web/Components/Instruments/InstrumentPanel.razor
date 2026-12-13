@@ -115,6 +115,9 @@
                     case Agilent66332A psu:
                         <Agilent66332aControls Driver="psu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;
+                    case SorensenDlm dlm:
+                        <SorensenDlmControls Driver="dlm" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
+                        break;
                     case Keithley2420 smu:
                         <Keithley2420Controls Driver="smu" Live="_live" BusTools="BusTools" Address="@Address" InstrumentName="@_discovered!.DisplayName" />
                         break;

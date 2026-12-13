@@ -5,7 +5,13 @@
    instrument glass. Dims when showing a held (not live) value. *@
 <div class="lcd @(Fault ? "is-fault" : "") @(Live || Value is null ? "" : "is-stale")">
     <div class="lcd-top">
-        <span class="lcd-mode">@Mode</span>
+        <span class="lcd-left">
+            @if (BadgeSlot)
+            {
+                <span class="lcd-badge">@Badge</span>
+            }
+            <span class="lcd-mode">@Mode</span>
+        </span>
         <span class="lcd-activity" title="@(Live ? "Live - the ring advances one step per reading" : "Not reading")">
             @if (Live && ShowRate)
             {
@@ -30,4 +36,9 @@
     [Parameter] public bool ShowRate { get; set; } = true;
     [Parameter] public bool Fault { get; set; }
     [Parameter] public string Placeholder { get; set; } = "-.-----";
+
+    // A lit annunciator like a supply's CV / CC, in a slot at the front of the mode line. With
+    // BadgeSlot the slot keeps its width when nothing is lit, so the mode text never moves.
+    [Parameter] public string? Badge { get; set; }
+    [Parameter] public bool BadgeSlot { get; set; }
 }

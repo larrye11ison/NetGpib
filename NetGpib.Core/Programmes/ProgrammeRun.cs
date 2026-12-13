@@ -198,6 +198,7 @@ public sealed class PhaseRecord
 {
     private readonly object _gate = new();
     private readonly List<LabelledValue> _summary = new();
+    private readonly List<ResultTable> _tables = new();
 
     internal PhaseRecord(int index, string name, string typeKey, string typeName, string description,
         IReadOnlyList<PhaseChannel> channels, DateTimeOffset startedAt)
@@ -236,6 +237,23 @@ public sealed class PhaseRecord
     public IReadOnlyList<LabelledValue> Summary
     {
         get { lock (_gate) return _summary.ToList(); }
+    }
+
+    public IReadOnlyList<ResultTable> Tables
+    {
+        get { lock (_gate) return _tables.ToList(); }
+    }
+
+    internal void SetTable(ResultTable table)
+    {
+        lock (_gate)
+        {
+            var i = _tables.FindIndex(t => t.Key == table.Key);
+            if (i >= 0)
+                _tables[i] = table;
+            else
+                _tables.Add(table);
+        }
     }
 
     internal void SetSummary(LabelledValue value)

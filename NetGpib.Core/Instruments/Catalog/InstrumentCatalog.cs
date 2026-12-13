@@ -119,6 +119,9 @@ public sealed class ParameterDefinition
     public Func<ArgumentValues, bool>? AppliesWhen { get; init; }
 
     public bool AppliesTo(ArgumentValues values) => AppliesWhen?.Invoke(values) ?? true;
+
+    // A further check of the value (e.g. a list typed as text): what's wrong with it, or null.
+    public Func<string, string?>? Check { get; init; }
 }
 
 // Stored parameter values (strings, invariant culture) read through their definitions, so
@@ -235,6 +238,8 @@ public sealed class ArgumentValues
                         problems.Add($"{def.Label}: nothing to choose from.");
                     break;
             }
+            if (def.Check?.Invoke(value) is { } problem)
+                problems.Add($"{def.Label}: {problem}");
         }
         return problems;
     }
