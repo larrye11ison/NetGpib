@@ -1,0 +1,247 @@
+@inherits InstrumentControls
+@using System.Globalization
+@using UnitsNet
+
+@*
+  Sorensen DLM (M9 GPIB option). Like the 66332A it can report its state, so output on/off,
+  the setpoints and the OVP trip point are queried from the supply when the card loads.
+  Readback also brings the regulation state (CV / CC) and any protection fault.
+*@
+
+<div class="instrument-layout">
+    <div class="display-col">
+        <div class="lcd-stack">
+            <Readout Value="@_measuredVoltage" Unit="V" Mode="@VoltageAnnunciator" Live="@IsLive"
+                     Badge="@(Fault ?? (Regulation == "CV" ? "CV" : null))" BadgeSlot="true"
+                     Tick="@Stats.Frame" Rate="@Stats.Rate" Fault="@(Fault is not null)" Placeholder="--.---" />
+            <Readout Value="@_measuredCurrent" Unit="A" Mode="@CurrentAnnunciator" Live="@IsLive"
+                     Badge="@(Regulation == "CC" ? "CC" : null)" BadgeSlot="true"
+                     Tick="@Stats.Frame" ShowRate="false" Placeholder="--.---" />
+        </div>
+        <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive">
+            @(IsLive ? "Stop readback" : "Run readback")
+        </button>
+        @if (StreamError is not null)
+        {
+            <p class="inline-error">@StreamError</p>
+        }
+    </div>
+
+    <div class="controls-col">
+        <div class="control-row">
+            <span class="control-label">Output</span>
+            @if (_output is { } on)
+            {
+                <button type="button" class="output-toggle @(on ? "is-on" : "")" disabled="@Busy" @onclick="ToggleOutputAsync"
+                        aria-pressed="@(on ? "true" : "false")">
+                    <span class="output-led"></span>
+                    @(on ? "ON" : "OFF")
+                </button>
+            }
+            else
+            {
+                <button type="button" class="btn" disabled="@Busy" @onclick="RefreshStateAsync">State unknown - retry</button>
+            }
+        </div>
+
+        <form class="setpoint-form" @onsubmit="ApplySetpointsAsync">
+            <label class="field">
+                <span class="field-label">Voltage</span>
+                <span class="input-unit">
+                    <input type="text" inputmode="decimal" @bind="_voltageInput" @bind:event="oninput" />
+                    <span>V</span>
+                </span>
+            </label>
+            <label class="field">
+                <span class="field-label">Current limit</span>
+                <span class="input-unit">
+                    <input type="text" inputmode="decimal" @bind="_currentInput" @bind:event="oninput" />
+                    <span>A</span>
+                </span>
+            </label>
+            <label class="field" title="Overvoltage protection: the output shuts down above this. Up to @FormatVolts(Driver.MaxOvpVolts) V.">
+                <span class="field-label">OVP</span>
+                <span class="input-unit">
+                    <input type="text" inputmode="decimal" @bind="_ovpInput" @bind:event="oninput" />
+                    <span>V</span>
+                </span>
+            </label>
+            <button type="submit" class="btn btn-primary" disabled="@Busy">Apply</button>
+        </form>
+
+        @if (Fault is { } fault)
+        {
+            <p class="inline-error">
+                @FaultText(fault) Fix the cause, then switch the output off and on again
+                (an OVP trip may need the supply's front panel or a power cycle to clear).
+            </p>
+        }
+
+        @if (CommandError is not null)
+        {
+            <p class="inline-error">@CommandError</p>
+        }
+    </div>
+</div>
+
+<details class="advanced">
+    <summary>More settings</summary>
+    <div class="advanced-body">
+        @BusTools
+    </div>
+</details>
+
+@code {
+    [Parameter, EditorRequired] public SorensenDlm Driver { get; set; } = default!;
+
+    private bool? _output;
+    private SorensenDlmStatus? _status;
+
+    private string? Fault => _status?.Fault(_output);
+    private string? _voltageInput;
+    private string? _currentInput;
+    private string? _ovpInput;
+    private string? _setVoltageLabel;
+    private string? _setCurrentLabel;
+    private string? _ovpLabel;
+
+    private string? _measuredVoltage;
+    private double? _volts;
+    private string? _measuredCurrent;
+
+    protected override Task OnInitializedAsync() => RefreshStateAsync();
+
+    private Task RefreshStateAsync() => RunCommandAsync(async () =>
+    {
+        var output = await Driver.GetOutputEnabledAsync();
+        var voltage = await Driver.GetVoltageSetpointAsync();
+        var current = await Driver.GetCurrentSetpointAsync();
+        var ovp = await Driver.GetOvpAsync();
+        var status = await Driver.GetStatusAsync();
+
+        _output = output;
+        _status = status;
+        _voltageInput = FormatVolts(voltage.Volts);
+        _currentInput = FormatAmps(current.Amperes);
+        _ovpInput = FormatVolts(ovp.Volts);
+        _setVoltageLabel = _voltageInput;
+        _setCurrentLabel = _currentInput;
+        _ovpLabel = _ovpInput;
+    });
+
+    // CV/CC (and a fault) go in each display's badge slot, which keeps its place whether lit or
+    // not, so the rest of the line never shifts.
+    private string VoltageAnnunciator => $"VOLTAGE · SET {_setVoltageLabel ?? "?"} · OVP {_ovpLabel ?? "?"}";
+
+    private string CurrentAnnunciator => $"CURRENT · LIM {_setCurrentLabel ?? "?"}";
+
+    // CV or CC, worked out from the readings rather than the supply's own status bits: on the
+    // user's unit (M9 firmware 3.15 / 1.14) STAT:PROT:COND? reads 0 nearly every time even with
+    // the output holding its voltage into a 300 mA load, with the CV bit set only now and then.
+    // Holding the set voltage is CV; pulled below it is the current limit at work - CC. Blank
+    // when the output is off, nothing has been read since it last changed, or something outside
+    // is driving the output above its setpoint. The tolerance covers the readback accuracy
+    // (0.1 % of reading + 0.1 % of full scale) with room to spare.
+    private string? Regulation
+    {
+        get
+        {
+            if (_output != true || _volts is not { } volts || !TryParse(_setVoltageLabel, out var set))
+                return null;
+            var tolerance = 0.005 * set + 0.002 * Driver.MaxVolts;
+            return volts < set - tolerance ? "CC" : volts <= set + tolerance ? "CV" : null;
+        }
+    }
+
+    private static string FaultText(string fault) => fault switch
+    {
+        "OVP" => "Overvoltage protection has tripped.",
+        "OTP" => "Over-temperature protection has tripped.",
+        "SHUTDOWN" => "The external shutdown input is active.",
+        _ => "Foldback protection has shut the output down.",
+    };
+
+    private Task ToggleOutputAsync()
+    {
+        var target = _output != true;
+        // The status read before the switch no longer applies (the shutdown bit follows the
+        // output); the next readback brings a fresh one.
+        return RunCommandAsync(() => Driver.SetOutputEnabledAsync(target), () =>
+        {
+            _output = target;
+            _status = null;
+            _volts = null;
+        });
+    }
+
+    private Task ApplySetpointsAsync()
+    {
+        if (!TryParse(_voltageInput, out var volts) || !TryParse(_currentInput, out var amps) || !TryParse(_ovpInput, out var ovp))
+        {
+            CommandError = "Enter numeric voltage, current and OVP values.";
+            return Task.CompletedTask;
+        }
+        if (volts > Driver.MaxVolts || amps > Driver.MaxAmps || ovp > Driver.MaxOvpVolts)
+        {
+            CommandError = $"The limits are {FormatVolts(Driver.MaxVolts)} V, {FormatAmps(Driver.MaxAmps)} A and OVP {FormatVolts(Driver.MaxOvpVolts)} V.";
+            return Task.CompletedTask;
+        }
+        if (ovp < volts)
+        {
+            CommandError = "Set OVP above the voltage, or the output will trip.";
+            return Task.CompletedTask;
+        }
+
+        return RunCommandAsync(async () =>
+        {
+            // A higher OVP goes in before the voltage and a lower one after it, so the output
+            // never sits above its own trip point in between (the new voltage is below the new OVP).
+            var ovpFirst = !TryParse(_ovpLabel, out var previousOvp) || ovp >= previousOvp;
+            if (ovpFirst)
+                await Driver.SetOvpAsync(ElectricPotential.FromVolts(ovp));
+            await Driver.SetCurrentAsync(ElectricCurrent.FromAmperes(amps));
+            await Driver.SetVoltageAsync(ElectricPotential.FromVolts(volts));
+            if (!ovpFirst)
+                await Driver.SetOvpAsync(ElectricPotential.FromVolts(ovp));
+        }, () =>
+        {
+            _setVoltageLabel = FormatVolts(volts);
+            _setCurrentLabel = FormatAmps(amps);
+            _ovpLabel = FormatVolts(ovp);
+            _volts = null; // read against the old setpoint
+        });
+    }
+
+    // Run readback: voltage, current and status, each query answered via SRQ, so the bus isn't
+    // held while the supply measures.
+    private void ToggleLive()
+    {
+        if (IsLive)
+        {
+            StopStreaming();
+            return;
+        }
+
+        StartStreaming(Driver, reading =>
+        {
+            if (reading.Find("voltage")?.Value is not { } volts || reading.Find("current")?.Value is not { } amps)
+                return;
+
+            if (reading.Find("status")?.Value is { } bits)
+                _status = new SorensenDlmStatus((int)bits);
+            _volts = volts;
+            _measuredVoltage = volts.ToString("F3", CultureInfo.InvariantCulture);
+            _measuredCurrent = amps.ToString("F3", CultureInfo.InvariantCulture);
+            Plot(reading, "Voltage", "V", volts, reading.Find("voltage")?.Raw);
+            Plot(reading, "Current", "A", amps, reading.Find("current")?.Raw);
+            RecordReading($"{_measuredVoltage} V · {_measuredCurrent} A{(Regulation is { } r ? " · " + r : "")}");
+        });
+    }
+
+    private static bool TryParse(string? text, out double value) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && value >= 0;
+
+    private static string FormatVolts(double v) => v.ToString("0.000", CultureInfo.InvariantCulture);
+
+    private static string FormatAmps(double a) => a.ToString("0.000", CultureInfo.InvariantCulture);
+}

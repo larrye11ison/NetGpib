@@ -459,7 +459,12 @@ input[type=checkbox] { width: 1rem; height: 1rem; accent-color: var(--accent); m
     letter-spacing: 0.08em;
     color: var(--lcd-dim);
 }
+.lcd-left { display: flex; gap: 0.6em; min-width: 0; }
 .lcd-mode { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Lit annunciator (CV / CC): bright against the dim mode text; the slot stays 2 characters
+   wide when empty. A fault in it takes the fault colour. */
+.lcd-badge { flex: none; min-width: 2ch; color: var(--lcd-fg); }
+.lcd.is-fault .lcd-badge { color: var(--lcd-fault); }
 .lcd-main {
     display: flex;
     align-items: baseline;
