@@ -60,7 +60,7 @@ Instruments are defined in code (`NetGpib.Core/Instruments/InstrumentRegistry.cs
 - .NET 10
 - At least one GPIB adapter:
   - [linux-gpib](https://linux-gpib.sourceforge.io/) with `libgpib.so` installed and the adapter configured in `/etc/gpib.conf` (tested with an Agilent 82357B on a Raspberry Pi 5), and/or
-  - an [AR488](https://github.com/Twilight-Logic/AR488) on a USB serial port (tested on an Arduino Uno and a CH340 clone; see [AR488 firmware](#ar488-firmware)).
+  - an [AR488](https://github.com/larrye11ison/AR488) on a USB serial port (tested on an Arduino Uno and a CH340 clone; see [AR488 firmware](#ar488-firmware)).
 
 The app also starts without GPIB hardware (for example on a development PC); it only reports bus errors once something tries to use the bus.
 
@@ -89,7 +89,7 @@ The buses are kept in `gpib.json` next to `NetGpib.Web.dll`. The Adapters page w
 
 - **Kinds:**
   - `linux-gpib`: a board from `/etc/gpib.conf`, so several 82357Bs are several boards.
-  - `ar488`: an [AR488](https://github.com/Twilight-Logic/AR488), found by `IdName` or on a fixed `Port`. `Baud` defaults to 115200; the app also tries 500000 (see below). The app sets the adapter up itself: controller mode, `++auto 0`, LF + EOI at the end of every command, and EOT after EOI. It works with firmware 0.51 and 0.53.
+  - `ar488`: an [AR488](https://github.com/larrye11ison/AR488), found by `IdName` or on a fixed `Port`. `Baud` defaults to 115200; the app also tries 500000 (see below). The app sets the adapter up itself: controller mode, `++auto 0`, LF + EOI at the end of every command, and EOT after EOI. It works with firmware 0.51 and 0.53.
 - **`AdapterIds`** remembers each adapter's bus number, even after its bus is removed.
 - **Addresses:** an instrument's address in the app is `Id × 100 + GPIB address`. GPIB 25 on bus 1 is `125`, as in `/instrument/125`. Bus 0 keeps plain 1–30, so data saved with one adapter still applies. Never renumber a bus once its instruments are saved anywhere.
 - **Buses run independently:** each has its own lock and SRQ handling. If an adapter is unplugged, only its bus goes offline, and it comes back when the adapter is plugged in again (unless linux-gpib's driver crashed, which needs a reboot). The AR488 can't interrupt the host, so its SRQ line is polled about every 15 ms while anything streams from it.
@@ -98,7 +98,7 @@ The buses are kept in `gpib.json` next to `NetGpib.Web.dll`. The Adapters page w
 
 ### AR488 firmware
 
-- **Use 0.53 or later with the EOT fix.** Through 0.55 (including `src-refactored`), the firmware sends the EOT character with `print` instead of `write`, so it arrives as decimal digits (`"10"`) rather than the byte. The app copes with stock firmware, but the fix is a one-line change in `AR488_GPIBbus.cpp` (`dataPort.print(eot_char)` → `dataPort.write(eot_char)`).
+- **Use the [larrye11ison/AR488](https://github.com/larrye11ison/AR488) fork** (0.53 or later). The original [Twilight-Logic/AR488](https://github.com/Twilight-Logic/AR488) is archived, and through 0.55 (including `src-refactored`) it sends the EOT character with `print` instead of `write`, so it arrives as decimal digits (`"10"`) rather than the byte. The fork fixes that in both `src` and `src-refactored`, and its `++ver` says `(EOT fix)`. The app copes with stock firmware too. The adapters here run the fork's `src` tree (0.53.46).
 - **500000 baud is worth having.** An ATmega328P at 16 MHz makes 500000 baud exactly, where 115200 is 2.1% off. Build with `AR_SERIAL_SPEED 500000`; the app tries the bus's configured speed first and then the other one, and the Adapters page shows the speed each adapter answered at. Tested on a genuine Uno (16U2 USB chip); CH340 and CP2102 boards should manage it too. Counterfeit PL2303 boards are best avoided.
 - **Speed.** The firmware handles one command per pass of its main loop and has a 64-byte receive buffer, so the app keeps no more than 48 bytes ahead of it (syncing with `++ver`) instead of pausing after every command, and reads replies in chunks. On a Keithley 2700, `*IDN?` takes about 40 ms and a serial poll about 4 ms; live readings run at 11/s at 115200 baud and 13/s at 500000, limited by the meter.
 
