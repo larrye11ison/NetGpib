@@ -10,6 +10,13 @@ public sealed class InstrumentDefinition
     public required bool SupportsIdn { get; init; }
     public Func<string, bool>? IdnMatch { get; init; }
 
+    // For a definition that covers several models (the HP 6060B/6063B): the name of the one that
+    // answered this *IDN? reply, or null for DisplayName.
+    public Func<string, string?>? DisplayNameForIdn { get; init; }
+
+    // The instrument's name, from its *IDN? reply where there's one.
+    public string DisplayNameFor(string? idn) => idn is not null && DisplayNameForIdn?.Invoke(idn) is { } name ? name : DisplayName;
+
     // What it answers with its identity (checked with IdnMatch). Instruments that only know
     // something other than *IDN? are asked this instead, and never sent *IDN? once assigned.
     public string IdQuery { get; init; } = "*IDN?";

@@ -30,8 +30,8 @@
 <p class="hint">
     An instrument that reports its serial number is recognised by it, on any adapter. The rest are
     recognised by model and the GPIB address they're expected at, on any adapter, and are shown as
-    Unconfirmed on the bench until you confirm them. Name instruments, and confirm them, from their
-    cards on the bench.
+    Unconfirmed on the bench until you confirm them. Everything on the bench is listed here: name the
+    ones that aren't named yet below, or from their cards; confirm them from their cards.
 </p>
 
 @if (_byAddress)
@@ -83,10 +83,50 @@
     </table>
 }
 
+@{
+    // On the bench but not one of the named instruments yet (no serial number, never named), or
+    // one of several of that model it could be.
+    var unnamed = Scanner.KnownInstruments.Where(i => i.InstrumentId is null).OrderBy(i => i.Address).ToList();
+}
+<section class="programme-section" hidden="@(_byAddress || unnamed.Count == 0)">
+    <h2 class="section-label">Found, not named yet</h2>
+    <div class="programme-list">
+        @foreach (var found in unnamed)
+        {
+            var f = found;
+            <article class="programme-row">
+                <div class="programme-main">
+                    <span class="programme-name">@(f.DisplayName ?? "Unknown instrument")</span>
+                    <a class="badge badge-warn" href="instrument/@f.Address"
+                       title="@(f.Match == InstrumentMatch.Ambiguous ? "More than one of your instruments of this model is expected here: pick which on its card" : "Open its card on the bench")">
+                        @(f.Match == InstrumentMatch.Ambiguous ? "Which one?" : "Unnamed") · @GpibAddress.Label(f.Address)
+                    </a>
+                    @if (f.Status == InstrumentStatus.Unassigned)
+                    {
+                        <span class="hint">It didn't say what model it is: choose one on its card, then name it.</span>
+                    }
+                </div>
+                @if (f.Status != InstrumentStatus.Unassigned && f.Match != InstrumentMatch.Ambiguous)
+                {
+                    <form class="input-group row-actions" @onsubmit="() => NameAsync(f)">
+                        <input type="text" maxlength="40" placeholder="Name on its label" aria-label="Name for @(f.DisplayName)"
+                               value="@_newNames.GetValueOrDefault(f.Address)" @oninput="e => _newNames[f.Address] = e.Value?.ToString() ?? string.Empty" />
+                        <button type="submit" class="btn btn-sm" disabled="@string.IsNullOrWhiteSpace(_newNames.GetValueOrDefault(f.Address))">Name it</button>
+                    </form>
+                }
+            </article>
+        }
+    </div>
+</section>
+
 <section class="programme-section" hidden="@_byAddress">
+    @if (unnamed.Count > 0)
+    {
+        <h2 class="section-label">Named</h2>
+    }
     @if (Book.All.Count == 0)
     {
-        <div class="empty-state">No named instruments yet. Name them from their cards on the bench.</div>
+        <div class="empty-state">No named instruments yet. Name them above, or from their cards on the bench.</div>
     }
     <div class="programme-list">
         @foreach (var record in Book.All)
@@ -185,6 +225,25 @@
             Scanner.Refresh(known.Address);
         StateHasChanged();
     });
+
+    private readonly Dictionary<int, string> _newNames = new();
+
+    // Names an instrument found on the bench: it's then known by this name (and confirmed where
+    // it is), like naming it from its card.
+    private async Task NameAsync(DiscoveredInstrument found)
+    {
+        var name = _newNames.GetValueOrDefault(found.Address)?.Trim() ?? "";
+        try
+        {
+            await Scanner.NameAsync(found.Address, name);
+            _newNames.Remove(found.Address);
+            (_message, _messageIsError) = ($"Named the {found.DisplayName} at {GpibAddress.Label(found.Address)} \"{name}\".", false);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            (_message, _messageIsError) = (ex.Message, true);
+        }
+    }
 
     private void Rename(InstrumentRecord r) => Act(() => { Book.Rename(r.Id, _name); _renaming = null; }, null);
 

@@ -120,6 +120,80 @@ public static class InstrumentCatalogs
 
     private static SorensenDlm Dlm(IInstrumentDriver d) => (SorensenDlm)d;
 
+    // ---------------------------------------------------------------- HP 6060B electronic load
+
+    public static InstrumentCatalog ForHp6060B { get; } = new(
+    [
+        new InstrumentCommand
+        {
+            Key = "input",
+            Label = "Input on/off",
+            Parameters = [Toggle("on", "Input on")],
+            Execute = (d, a, _) => Load(d).SetInputEnabledAsync(a.Toggle("on")),
+        },
+        new InstrumentCommand
+        {
+            Key = "current",
+            Label = "Constant current",
+            Help = "Sets the current and selects constant-current mode. 6060B: 0-60 A; 6063B: 0-10 A.",
+            Parameters = [Number("amps", "Current", "A", 0, LoadLimits.Widest.MaxAmps, "0")],
+            Execute = async (d, a, _) =>
+            {
+                await Load(d).SetCurrentAsync(a.Number("amps"));
+                await Load(d).SetModeAsync(LoadMode.Current);
+            },
+        },
+        new InstrumentCommand
+        {
+            Key = "resistance",
+            Label = "Constant resistance",
+            Help = "Sets the resistance and selects constant-resistance mode. 6060B: 0.033-10000 Ω; 6063B: 0.2-50000 Ω.",
+            Parameters = [Number("ohms", "Resistance", "Ω", LoadLimits.Widest.MinOhms, LoadLimits.Widest.MaxOhms, "1000")],
+            Execute = async (d, a, _) =>
+            {
+                await Load(d).SetResistanceAsync(a.Number("ohms"));
+                await Load(d).SetModeAsync(LoadMode.Resistance);
+            },
+        },
+        new InstrumentCommand
+        {
+            Key = "voltage",
+            Label = "Constant voltage",
+            Help = "Sets the voltage and selects constant-voltage mode. 6060B: 0-60 V; 6063B: 0-240 V.",
+            Parameters = [Number("volts", "Voltage", "V", 0, LoadLimits.Widest.MaxVolts, "60")],
+            Execute = async (d, a, _) =>
+            {
+                await Load(d).SetVoltageAsync(a.Number("volts"));
+                await Load(d).SetModeAsync(LoadMode.Voltage);
+            },
+        },
+    ],
+    [
+        new InstrumentMeasurement
+        {
+            Key = "voltage",
+            Label = "Voltage",
+            Unit = "V",
+            Read = async d => await Load(d).MeasureVoltageAsync(),
+        },
+        new InstrumentMeasurement
+        {
+            Key = "current",
+            Label = "Current",
+            Unit = "A",
+            Read = async d => await Load(d).MeasureCurrentAsync(),
+        },
+        new InstrumentMeasurement
+        {
+            Key = "power",
+            Label = "Power",
+            Unit = "W",
+            Read = async d => await Load(d).MeasurePowerAsync(),
+        },
+    ]);
+
+    private static Hp6060B Load(IInstrumentDriver d) => (Hp6060B)d;
+
     // ---------------------------------------------------------------- Keithley 2420
 
     private static IReadOnlyList<ParameterChoice> SmuRangeChoices(SmuSource source) =>

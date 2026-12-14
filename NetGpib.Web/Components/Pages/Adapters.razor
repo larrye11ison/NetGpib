@@ -178,7 +178,55 @@
     }
 </section>
 
+<section class="programme-section">
+    <h2 class="section-label">Add a Prologix GPIB-ETHERNET</h2>
+    <p class="hint">
+        A Prologix on the network, by its host name or IP address (TCP port 1234). It serves one connection at a
+        time: while it's a bus here, other programs (a terminal, NetFinder) usually can't connect to it.
+    </p>
+    <form class="input-group" @onsubmit="AddPrologixAsync">
+        <input type="text" @bind="_prologixHost" @bind:event="oninput" placeholder="Host name or IP address" aria-label="Prologix host name or IP address" />
+        <input type="text" @bind="_prologixName" @bind:event="oninput" placeholder="Bus name (the host name if empty)" aria-label="Bus name" />
+        <button type="submit" class="btn" disabled="@(_busy is not null || string.IsNullOrWhiteSpace(_prologixHost))">
+            @(_busy == "prologix" ? "Connecting…" : "Add as bus")
+        </button>
+    </form>
+</section>
+
 @code {
+    private string _prologixHost = "";
+    private string _prologixName = "";
+
+    private async Task AddPrologixAsync()
+    {
+        _busy = "prologix";
+        _message = null;
+        StateHasChanged();
+        try
+        {
+            var host = _prologixHost.Trim();
+            var port = PrologixEthernetAdapter.DefaultPort;
+            // "host:port" for one that's been set to another port.
+            if (host.LastIndexOf(':') is var colon and > 0 && int.TryParse(host[(colon + 1)..], out var p))
+            {
+                port = p;
+                host = host[..colon];
+            }
+            var name = string.IsNullOrWhiteSpace(_prologixName) ? host.Split('.')[0].ToUpperInvariant() : _prologixName;
+            var bus = await Task.Run(() => Discovery.AddPrologix(host, port, name));
+            _prologixHost = _prologixName = "";
+            Say($"Added {bus.Name} as bus {bus.Id}. Scan it for instruments, then they appear on the bench.", false);
+        }
+        catch (Exception ex)
+        {
+            Say($"Couldn't add it: {ex.Message}", true);
+        }
+        finally
+        {
+            _busy = null;
+        }
+    }
+
     private IReadOnlyList<AdapterCandidate>? _candidates;
     private readonly Dictionary<string, string> _busNames = new();
     private readonly Dictionary<string, string> _storeNames = new();
@@ -256,10 +304,12 @@
         }
     }
 
-    private static string Where(GpibBusOptions o) =>
-        o.Kind.Trim().ToLowerInvariant() == GpibBusKinds.Ar488
-            ? o.IdName is not null ? $"found by its stored name \"{o.IdName}\"" : $"on {o.Port}"
-            : $"board gpib{o.Board}";
+    private static string Where(GpibBusOptions o) => o.Kind.Trim().ToLowerInvariant() switch
+    {
+        GpibBusKinds.Ar488 => o.IdName is not null ? $"found by its stored name \"{o.IdName}\"" : $"on {o.Port}",
+        GpibBusKinds.Prologix => o.TcpPort == PrologixEthernetAdapter.DefaultPort ? $"at {o.Host}" : $"at {o.Host}:{o.TcpPort}",
+        _ => $"board gpib{o.Board}",
+    };
 
     private static string CandidateKey(AdapterCandidate c) => $"{c.Kind}|{c.Port}|{c.Board}";
 

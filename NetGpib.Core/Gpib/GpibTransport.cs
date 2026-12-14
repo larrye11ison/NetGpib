@@ -34,8 +34,11 @@ public sealed class GpibTransport : IDisposable
         GpibBusKinds.Ar488 => string.IsNullOrWhiteSpace(options.Port) && string.IsNullOrWhiteSpace(options.IdName)
             ? throw new InvalidOperationException($"GPIB bus {options.Id} ({options.Name}): an AR488 needs a Port or an IdName.")
             : new Ar488Adapter(options.Port, options.IdName, options.Baud, SerialPorts, $"GPIB bus {options.Id}"),
+        GpibBusKinds.Prologix => string.IsNullOrWhiteSpace(options.Host)
+            ? throw new InvalidOperationException($"GPIB bus {options.Id} ({options.Name}): a Prologix needs a Host.")
+            : new PrologixEthernetAdapter(options.Host, options.TcpPort),
         _ => throw new InvalidOperationException(
-            $"GPIB bus {options.Id} ({options.Name}): unknown kind \"{options.Kind}\" (expected {GpibBusKinds.LinuxGpib} or {GpibBusKinds.Ar488})."),
+            $"GPIB bus {options.Id} ({options.Name}): unknown kind \"{options.Kind}\" (expected {GpibBusKinds.LinuxGpib}, {GpibBusKinds.Ar488} or {GpibBusKinds.Prologix})."),
     };
 
     public IReadOnlyList<GpibBus> Buses => _buses.Values.OrderBy(b => b.Id).ToList();

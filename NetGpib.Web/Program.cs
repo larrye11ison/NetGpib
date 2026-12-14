@@ -42,6 +42,8 @@ builder.Services.AddSingleton(sp => new ProgrammeStore(
     Path.Combine(builder.Environment.ContentRootPath, "programmes.json"), sp.GetRequiredService<InstrumentBook>()));
 // One reading stream per instrument, shared by every browser session and any running programme.
 builder.Services.AddSingleton<InstrumentStreams>();
+// Software constant power for electronic loads without it (the 6060B), kept running here.
+builder.Services.AddSingleton<NetGpib.Core.Instruments.ConstantPowerRegulators>();
 // Runs live here, not in a browser session, so a test carries on with the page closed.
 builder.Services.AddSingleton(sp => ProgrammeRunner.ForBus(
     sp.GetRequiredService<GpibTransport>(), sp.GetRequiredService<GpibBusScanner>(), sp.GetRequiredService<InstrumentStreams>(),

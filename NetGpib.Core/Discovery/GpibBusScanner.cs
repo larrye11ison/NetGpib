@@ -302,7 +302,7 @@ public sealed class GpibBusScanner
                     Address = pad,
                     Status = InstrumentStatus.Identified,
                     DefinitionKey = match.Key,
-                    DisplayName = match.DisplayName,
+                    DisplayName = match.DisplayNameFor(idn),
                     RawIdn = idn,
                     Serial = InstrumentBook.SerialFromIdn(idn),
                 };
@@ -336,7 +336,7 @@ public sealed class GpibBusScanner
                 Address = pad,
                 Status = InstrumentStatus.Assumed,
                 DefinitionKey = savedKey,
-                DisplayName = savedDefinition?.DisplayName ?? savedKey,
+                DisplayName = savedDefinition?.DisplayNameFor(idn) ?? savedKey,
                 RawIdn = idn,
             };
         }

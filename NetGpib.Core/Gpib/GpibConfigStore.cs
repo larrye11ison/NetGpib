@@ -78,6 +78,7 @@ public sealed class GpibConfigStore
     public static string KeyFor(GpibBusOptions options) => options.Kind.Trim().ToLowerInvariant() switch
     {
         GpibBusKinds.LinuxGpib => $"linux-gpib:{options.Board}",
+        GpibBusKinds.Prologix => $"prologix:{options.Host?.Trim().ToLowerInvariant()}:{options.TcpPort}",
         _ when !string.IsNullOrWhiteSpace(options.IdName) => $"ar488:{options.IdName}",
         _ => $"ar488-port:{options.Port}",
     };
