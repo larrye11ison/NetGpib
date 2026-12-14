@@ -27,22 +27,22 @@ A browser-based bench controller for GPIB test equipment. It runs on a Raspberry
 
 ## Supported instruments
 
-* **DC power supply** 
+* **DC power supply**
   * Sorensen
     * DLM 20-30
 * **DC electronic load**
   * HP / Agilent / Keysight
-    * 6060B, 6063B (one driver: it reads which from `*IDN?` and uses that model's ratings)
+    * 6060B, 6063B (one driver; it reads which from `*IDN?`), with software constant power
 * **DC voltage/current standard**
-	* Krohn-Hite / EDC
-		* 522 
+  * Krohn-Hite / EDC
+    * 522 (and with the 1 V option)
 * **Multimeter**
-	* Fluke
-		* 45 
-	* HP / Agilent / Keysight
-		* 3478A, 34401A
-	* Keithley / Tektronix
-		* 199 (+ 1992 scanner card), 2700 (+ 77xx cards), 2001, 2002
+  * Fluke
+    * 45
+  * HP / Agilent / Keysight
+    * 3478A, 34401A
+  * Keithley / Tektronix
+    * 199 (+ 1992 scanner card), 2700 (+ 77xx cards), 2001, 2002
 * **SMU / Dynamic Source**
   * Keithley
     * 2420
@@ -50,6 +50,13 @@ A browser-based bench controller for GPIB test equipment. It runs on a Raspberry
     * 66332A
 
 Instruments are defined in code (`NetGpib.Core/Instruments/InstrumentRegistry.cs`). Adding one means writing a driver, a catalog entry and a bench card.
+
+### Supported GPIB adapters
+
+* Agilent / Keysight 82357B (USB, through linux-gpib)
+* AR488 (Arduino, USB serial; see [AR488 firmware](#ar488-firmware))
+* Prologix GPIB-ETHERNET (network; see [Prologix GPIB-ETHERNET](#prologix-gpib-ethernet))
+
 
 **HP 6060B/6063B constant power.** These loads have CC, CR and CV but no constant-power mode, so the card adds **CP**: NetGpib runs the load in CC and, on every reading, sets the current to the power wanted divided by the measured voltage. It runs on the server (it carries on with the page closed, and keeps readback going) until another mode is chosen. It starts at 0 W, and the card shows only the active mode's settings. It's only as good as the readings are fast (a few a second), so the power drifts with the voltage between corrections. The current never goes above the CP max current, rises by at most half again per reading, and is set to 0 below 0.5 V.
 
