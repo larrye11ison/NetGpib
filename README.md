@@ -51,14 +51,13 @@ A browser-based bench controller for GPIB test equipment. It runs on a Raspberry
 
 Instruments are defined in code (`NetGpib.Core/Instruments/InstrumentRegistry.cs`). Adding one means writing a driver, a catalog entry and a bench card.
 
+**HP 6060B/6063B constant power.** These loads have CC, CR and CV but no constant-power mode, so the card adds **CP**: NetGpib runs the load in CC and, on every reading, sets the current to the power wanted divided by the measured voltage. It runs on the server (it carries on with the page closed, and keeps readback going) until another mode is chosen. It starts at 0 W, and the card shows only the active mode's settings. It's only as good as the readings are fast (a few a second), so the power drifts with the voltage between corrections. The current never goes above the CP max current, rises by at most half again per reading, and is set to 0 below 0.5 V.
+
 ### Supported GPIB adapters
 
 * Agilent / Keysight 82357B (USB, through linux-gpib)
 * AR488 (Arduino, USB serial; see [AR488 firmware](#ar488-firmware))
 * Prologix GPIB-ETHERNET (network; see [Prologix GPIB-ETHERNET](#prologix-gpib-ethernet))
-
-
-**HP 6060B/6063B constant power.** These loads have CC, CR and CV but no constant-power mode, so the card adds **CP**: NetGpib runs the load in CC and, on every reading, sets the current to the power wanted divided by the measured voltage. It runs on the server (it carries on with the page closed, and keeps readback going) until another mode is chosen. It starts at 0 W, and the card shows only the active mode's settings. It's only as good as the readings are fast (a few a second), so the power drifts with the voltage between corrections. The current never goes above the CP max current, rises by at most half again per reading, and is set to 0 below 0.5 V.
 
 ## Layout
 
