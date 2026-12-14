@@ -123,6 +123,28 @@ public sealed class AdapterDiscovery(GpibTransport transport, GpibConfigStore st
             options = new GpibBusOptions { Kind = GpibBusKinds.LinuxGpib, Board = candidate.Board ?? 0, Name = busName.Trim() };
         }
 
+        return AddBus(options);
+    }
+
+    // Adds a Prologix GPIB-ETHERNET as a bus, after checking a Prologix answers at that host
+    // (it serves one connection at a time, so this one is closed again before the bus opens its own).
+    public GpibBus AddPrologix(string host, int port, string busName)
+    {
+        host = host.Trim();
+        if (host.Length == 0)
+            throw new ArgumentException("Give the Prologix's host name or IP address.");
+        if (string.IsNullOrWhiteSpace(busName))
+            throw new ArgumentException("Give the bus a name.");
+        port = port <= 0 ? PrologixEthernetAdapter.DefaultPort : port;
+        if (transport.Buses.FirstOrDefault(b => IsPrologix(b.Options) && string.Equals(b.Options.Host, host, StringComparison.OrdinalIgnoreCase) && b.Options.TcpPort == port) is { } owner)
+            throw new ArgumentException($"That Prologix is already bus {owner.Id} ({owner.Name}).");
+        if (PrologixEthernetAdapter.Identify(host, port, out var error) is null)
+            throw new InvalidOperationException(error ?? $"No Prologix answered at {host}.");
+        return AddBus(new GpibBusOptions { Kind = GpibBusKinds.Prologix, Host = host, TcpPort = port, Name = busName.Trim() });
+    }
+
+    private GpibBus AddBus(GpibBusOptions options)
+    {
         var key = GpibConfigStore.KeyFor(options);
         var used = transport.Buses.Select(b => b.Id).ToHashSet();
         // Its old number if it had one (its instruments keep their addresses); board 0 is bus 0
@@ -191,4 +213,7 @@ public sealed class AdapterDiscovery(GpibTransport transport, GpibConfigStore st
 
     private static bool IsAr488(GpibBusOptions options) =>
         options.Kind.Trim().ToLowerInvariant() == GpibBusKinds.Ar488;
+
+    private static bool IsPrologix(GpibBusOptions options) =>
+        options.Kind.Trim().ToLowerInvariant() == GpibBusKinds.Prologix;
 }

@@ -55,7 +55,8 @@ public sealed class GpibBusOptions
     // Shown in the UI, e.g. "82357B" or "Bench B".
     public string Name { get; set; } = "";
 
-    // "linux-gpib" (an adapter handled by linux-gpib, e.g. an Agilent 82357B) or "ar488".
+    // "linux-gpib" (an adapter handled by linux-gpib, e.g. an Agilent 82357B), "ar488" or
+    // "prologix" (a Prologix GPIB-ETHERNET).
     public string Kind { get; set; } = GpibBusKinds.LinuxGpib;
 
     // linux-gpib: the board index (gpib0 = 0, as set up in gpib.conf).
@@ -68,6 +69,10 @@ public sealed class GpibBusOptions
     public string? IdName { get; set; }
     public int Baud { get; set; } = 115200;
 
+    // Prologix GPIB-ETHERNET: its host name or IP address, and TCP port (1234 unless changed).
+    public string? Host { get; set; }
+    public int TcpPort { get; set; } = PrologixEthernetAdapter.DefaultPort;
+
     public static IReadOnlyList<GpibBusOptions> Default =>
         [new GpibBusOptions { Id = 0, Name = "82357B", Kind = GpibBusKinds.LinuxGpib, Board = 0 }];
 }
@@ -76,4 +81,5 @@ public static class GpibBusKinds
 {
     public const string LinuxGpib = "linux-gpib";
     public const string Ar488 = "ar488";
+    public const string Prologix = "prologix";
 }

@@ -1,0 +1,396 @@
+@inherits InstrumentControls
+@using System.Globalization
+@using NetGpib.Core.Instruments
+
+@*
+  HP 6060B or 6063B electronic load (its limits come from *IDN?). Its state (input on/off, mode, the three levels) is read from the load
+  when the card loads. The mode buttons switch mode at once, like the front panel: each mode keeps
+  its own level, shown and set in the form below. Readback brings voltage, current (power is their
+  product) and the fault condition.
+*@
+
+<div class="instrument-layout">
+    <div class="display-col">
+        <div class="lcd-stack">
+            <Readout Value="@_measuredVoltage" Unit="V" Mode="@($"VOLTAGE · {ModeSummary}")" Live="@IsLive"
+                     Badge="@(Faulted ? "FAULT" : ModeBadge)" BadgeSlot="true"
+                     Tick="@Stats.Frame" Rate="@Stats.Rate" Fault="@Faulted" Placeholder="--.---" />
+            <Readout Value="@_measuredCurrent" Unit="A" Mode="CURRENT" Live="@IsLive"
+                     Tick="@Stats.Frame" ShowRate="false" Placeholder="--.---" />
+            <Readout Value="@_measuredPower" Unit="W" Mode="POWER" Live="@IsLive"
+                     Tick="@Stats.Frame" ShowRate="false" Placeholder="--.--" />
+        </div>
+        <button type="button" class="btn run-btn @(IsLive ? "btn-stop" : "btn-primary")" @onclick="ToggleLive">
+            @(IsLive ? "Stop readback" : "Run readback")
+        </button>
+        @if (StreamError is not null)
+        {
+            <p class="inline-error">@StreamError</p>
+        }
+    </div>
+
+    <div class="controls-col">
+        <div class="control-row">
+            <span class="control-label">Input</span>
+            @if (_input is { } on)
+            {
+                <button type="button" class="output-toggle @(on ? "is-on" : "")" disabled="@Busy" @onclick="ToggleInputAsync"
+                        aria-pressed="@(on ? "true" : "false")">
+                    <span class="output-led"></span>
+                    @(on ? "ON" : "OFF")
+                </button>
+            }
+            else
+            {
+                <button type="button" class="btn" disabled="@Busy" @onclick="RefreshStateAsync">State unknown - retry</button>
+            }
+        </div>
+
+        <div class="control-row">
+            <span class="control-label">Mode</span>
+            <Segmented TValue="CardMode" Options="CardModes" Label="ModeButtonLabel" Title="ModeButtonTitle"
+                       Selected="m => m == ShownMode" OnSelect="SelectModeAsync"
+                       Disabled="Busy" AriaLabel="Mode" />
+        </div>
+        @if (_regulator is { } cp)
+        {
+            <p class="hint">
+                Holding @Format(cp.TargetWatts) W: current set to @Format(cp.LastAmps) A, measured @Format(cp.LastWatts) W
+                (max @Format(cp.MaxAmps) A).
+                @if (cp.Error is { } cpError)
+                {
+                    <br /><span class="inline-error">@cpError</span>
+                }
+            </p>
+        }
+
+        @* Only the active mode's settings. Choosing a mode puts the load in it at the level it
+           already has (CP starts at 0 W), then this form changes that level. *@
+        @if (ShownMode is { } shown)
+        {
+            <form class="setpoint-form" @onsubmit="ApplyLevelsAsync">
+                @switch (shown)
+                {
+                    case CardMode.CC:
+                        <label class="field" title="Constant current, 0-@L.MaxAmps A (the 0-@L.LowCurrentRange A range is used when it fits).">
+                            <span class="field-label">Current</span>
+                            <span class="input-unit">
+                                <input type="text" inputmode="decimal" @bind="_currentInput" @bind:event="oninput" />
+                                <span>A</span>
+                            </span>
+                        </label>
+                        break;
+                    case CardMode.CR:
+                        <label class="field" title="Constant resistance, @L.MinOhms-@L.MaxOhms ohms.">
+                            <span class="field-label">Resistance</span>
+                            <span class="input-unit">
+                                <input type="text" inputmode="decimal" @bind="_resistanceInput" @bind:event="oninput" />
+                                <span>Ω</span>
+                            </span>
+                        </label>
+                        break;
+                    case CardMode.CV:
+                        <label class="field" title="Constant voltage, 0-@L.MaxVolts V.">
+                            <span class="field-label">Voltage</span>
+                            <span class="input-unit">
+                                <input type="text" inputmode="decimal" @bind="_voltageInput" @bind:event="oninput" />
+                                <span>V</span>
+                            </span>
+                        </label>
+                        break;
+                    case CardMode.CP:
+                        <label class="field" title="Constant power (done by NetGpib in CC mode), 0-@L.MaxWatts W.">
+                            <span class="field-label">Power</span>
+                            <span class="input-unit">
+                                <input type="text" inputmode="decimal" @bind="_powerInput" @bind:event="oninput" />
+                                <span>W</span>
+                            </span>
+                        </label>
+                        <label class="field" title="In CP, the current is never set above this (at most @L.MaxAmps A).">
+                            <span class="field-label">Max current</span>
+                            <span class="input-unit">
+                                <input type="text" inputmode="decimal" @bind="_cpMaxAmpsInput" @bind:event="oninput" />
+                                <span>A</span>
+                            </span>
+                        </label>
+                        break;
+                }
+                <button type="submit" class="btn btn-primary" disabled="@Busy">Apply</button>
+            </form>
+        }
+
+        @if (Faulted)
+        {
+            <p class="inline-error">
+                The load reports a fault (status @_status) and may have turned its input off. Fix the cause, then
+                <button type="button" class="btn btn-sm" disabled="@Busy" @onclick="ClearProtectionAsync">Clear protection</button>
+            </p>
+        }
+
+        @if (CommandError is not null)
+        {
+            <p class="inline-error">@CommandError</p>
+        }
+    </div>
+</div>
+
+<details class="advanced">
+    <summary>More settings</summary>
+    <div class="advanced-body">
+        @BusTools
+    </div>
+</details>
+
+@code {
+    [Parameter, EditorRequired] public Hp6060B Driver { get; set; } = default!;
+    [Inject] private ConstantPowerRegulators Regulators { get; set; } = default!;
+
+    // The load's own modes, plus constant power done by NetGpib (in CC).
+    private enum CardMode { CC, CR, CV, CP }
+
+    private static readonly IReadOnlyList<CardMode> CardModes = [CardMode.CC, CardMode.CR, CardMode.CV, CardMode.CP];
+
+    private bool? _input;
+    private LoadMode? _mode;
+    private int? _status;
+    private double? _setCurrent, _setResistance, _setVoltage;
+    private string? _currentInput, _resistanceInput, _voltageInput;
+    private string? _powerInput = "0", _cpMaxAmpsInput;
+    private string? _measuredVoltage, _measuredCurrent, _measuredPower;
+    private ConstantPowerRegulator? _regulator;
+
+    // The load's ratings, once read (the widest of the two models until then).
+    private LoadLimits L => Driver.Limits ?? LoadLimits.Widest;
+
+    private bool Faulted => _status is > 0;
+
+    protected override Task OnInitializedAsync()
+    {
+        Regulators.Changed += OnRegulatorChanged;
+        TakeRegulator();
+        return RefreshStateAsync();
+    }
+
+    // Constant power started or stopped for this load (here, in another tab, or by the server).
+    private void OnRegulatorChanged(int address)
+    {
+        if (address == Driver.Address)
+            _ = InvokeAsync(() =>
+            {
+                TakeRegulator();
+                StateHasChanged();
+            });
+    }
+
+    private void TakeRegulator()
+    {
+        _regulator = Regulators.For(Driver.Address);
+        if (_regulator is { } cp)
+        {
+            _powerInput = Format(cp.TargetWatts);
+            _cpMaxAmpsInput = Format(cp.MaxAmps);
+        }
+    }
+
+    public override void Dispose()
+    {
+        Regulators.Changed -= OnRegulatorChanged;
+        base.Dispose();
+    }
+
+    private Task RefreshStateAsync() => RunCommandAsync(async () =>
+    {
+        var limits = await Driver.GetLimitsAsync();
+        if (_regulator is null)
+            _cpMaxAmpsInput = Format(limits.MaxAmps);
+        var input = await Driver.GetInputEnabledAsync();
+        var mode = await Driver.GetModeAsync();
+        var amps = await Driver.GetCurrentSetpointAsync();
+        var ohms = await Driver.GetResistanceSetpointAsync();
+        var volts = await Driver.GetVoltageSetpointAsync();
+        var status = await Driver.GetStatusAsync();
+
+        _input = input;
+        _mode = mode;
+        _status = status;
+        (_setCurrent, _setResistance, _setVoltage) = (amps, ohms, volts);
+        _currentInput = Format(amps);
+        _resistanceInput = Format(ohms);
+        _voltageInput = Format(volts);
+    });
+
+    private CardMode? ShownMode => _regulator is not null ? CardMode.CP : _mode switch
+    {
+        LoadMode.Current => CardMode.CC,
+        LoadMode.Resistance => CardMode.CR,
+        LoadMode.Voltage => CardMode.CV,
+        _ => null,
+    };
+
+    private string? ModeBadge => ShownMode?.ToString();
+
+    // "CC 1.500 A": the active mode and its level.
+    private string ModeSummary => ShownMode switch
+    {
+        CardMode.CP => $"CP {Format(_regulator?.TargetWatts)} W",
+        CardMode.CC => $"CC {Format(_setCurrent)} A",
+        CardMode.CR => $"CR {Format(_setResistance)} Ω",
+        CardMode.CV => $"CV {Format(_setVoltage)} V",
+        _ => "MODE ?",
+    };
+
+    private Task ToggleInputAsync()
+    {
+        var target = _input != true;
+        return RunCommandAsync(() => Driver.SetInputEnabledAsync(target), () => _input = target);
+    }
+
+    private Task SelectModeAsync(CardMode mode)
+    {
+        if (mode == CardMode.CP)
+            return StartConstantPowerAsync();
+        var load = mode switch { CardMode.CR => LoadMode.Resistance, CardMode.CV => LoadMode.Voltage, _ => LoadMode.Current };
+        return RunCommandAsync(async () =>
+        {
+            StopConstantPower();
+            await Driver.SetModeAsync(load);
+        }, () => _mode = load);
+    }
+
+    private bool TryReadPower(out double watts, out double maxAmps)
+    {
+        maxAmps = 0;
+        if (!TryParse(_powerInput, out watts) || !TryParse(_cpMaxAmpsInput, out maxAmps))
+        {
+            CommandError = "Enter numeric CP power and max current values.";
+            return false;
+        }
+        if (watts > L.MaxWatts || maxAmps > L.MaxAmps)
+        {
+            CommandError = $"The limits are 0-{L.MaxWatts} W and 0-{L.MaxAmps} A.";
+            return false;
+        }
+        return true;
+    }
+
+    // CP starts at 0 W, like the other modes start at the level they already have: the power is
+    // then set in the form.
+    private Task StartConstantPowerAsync()
+    {
+        _powerInput = "0";
+        if (!TryReadPower(out var watts, out var maxAmps))
+            return Task.CompletedTask;
+        return RunCommandAsync(async () =>
+        {
+            _regulator = await Regulators.StartAsync(Driver, watts, maxAmps);
+            _mode = LoadMode.Current;
+            if (!IsLive)
+                ToggleLive();
+        });
+    }
+
+    // Back to plain CC (or another mode): the load keeps the last current set.
+    private void StopConstantPower()
+    {
+        if (_regulator is not { } cp)
+            return;
+        Regulators.Stop(Driver.Address);
+        _regulator = null;
+        if (cp.LastAmps is { } amps)
+        {
+            _setCurrent = amps;
+            _currentInput = Format(amps);
+        }
+    }
+
+    // The active mode's level, from the form (the only one shown).
+    private Task ApplyLevelsAsync()
+    {
+        switch (ShownMode)
+        {
+            case CardMode.CP when _regulator is { } cp:
+                if (TryReadPower(out var watts, out var maxAmps))
+                {
+                    CommandError = null;
+                    cp.SetTarget(watts, maxAmps);
+                }
+                return Task.CompletedTask;
+            case CardMode.CC:
+                if (!TryLevel(_currentInput, 0, L.MaxAmps, "A", out var amps))
+                    return Task.CompletedTask;
+                return RunCommandAsync(() => Driver.SetCurrentAsync(amps), () => _setCurrent = amps);
+            case CardMode.CR:
+                if (!TryLevel(_resistanceInput, L.MinOhms, L.MaxOhms, "Ω", out var ohms))
+                    return Task.CompletedTask;
+                return RunCommandAsync(() => Driver.SetResistanceAsync(ohms), () => _setResistance = ohms);
+            case CardMode.CV:
+                if (!TryLevel(_voltageInput, 0, L.MaxVolts, "V", out var volts))
+                    return Task.CompletedTask;
+                return RunCommandAsync(() => Driver.SetVoltageAsync(volts), () => _setVoltage = volts);
+            default:
+                return Task.CompletedTask;
+        }
+    }
+
+    private bool TryLevel(string? text, double min, double max, string unit, out double value)
+    {
+        if (TryParse(text, out value) && value >= min && value <= max)
+            return true;
+        CommandError = $"Enter a value from {Format(min)} to {Format(max)} {unit}.";
+        return false;
+    }
+
+    private static string ModeButtonLabel(CardMode m) => m == CardMode.CP ? "CP ⚠" : m.ToString();
+
+    private static string? ModeButtonTitle(CardMode m) => m switch
+    {
+        CardMode.CC => "Constant current",
+        CardMode.CR => "Constant resistance",
+        CardMode.CV => "Constant voltage",
+        _ => "Constant power - done by NetGpib, not built into the 6060B or 6063B. NetGpib runs the load in CC and, on every reading, "
+            + "sets the current to the power wanted divided by the voltage measured. It gets as close as the readings allow "
+            + "(about 3-6 a second), so the power drifts with the voltage between corrections, and a source whose voltage sags "
+            + "with current takes a few readings to settle. It keeps readback running, on the server (it carries on with this "
+            + "page closed), until another mode is chosen. It starts at 0 W; the current never goes above the max current set "
+            + $"here, and is 0 below {ConstantPowerRegulator.MinVolts} V.",
+    };
+
+    private Task ClearProtectionAsync() => RunCommandAsync(async () =>
+    {
+        await Driver.ClearProtectionAsync();
+        _status = await Driver.GetStatusAsync();
+        _input = await Driver.GetInputEnabledAsync();
+    });
+
+    // Run readback: voltage, current and status, each query answered via SRQ, so the bus isn't
+    // held while the load measures.
+    private void ToggleLive()
+    {
+        if (IsLive)
+        {
+            StopStreaming();
+            return;
+        }
+
+        StartStreaming(Driver, reading =>
+        {
+            var volts = reading.Find("voltage")?.Value;
+            var amps = reading.Find("current")?.Value;
+            if (reading.Find("status")?.Value is { } bits)
+                _status = (int)bits;
+            double? watts = volts is { } v && amps is { } a ? v * a : null;
+            _measuredVoltage = volts?.ToString("F3", CultureInfo.InvariantCulture) ?? "OVLD";
+            _measuredCurrent = amps?.ToString("F3", CultureInfo.InvariantCulture) ?? "OVLD";
+            _measuredPower = watts?.ToString("F2", CultureInfo.InvariantCulture) ?? "OVLD";
+            Plot(reading, "Voltage", "V", volts, reading.Find("voltage")?.Raw);
+            Plot(reading, "Current", "A", amps, reading.Find("current")?.Raw);
+            Plot(reading, "Power", "W", watts);
+            RecordReading($"{_measuredVoltage} V · {_measuredCurrent} A · {_measuredPower} W", Faulted);
+        });
+    }
+
+    private static bool TryParse(string? text, out double value) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && value >= 0;
+
+    private static string Format(double? value) => value is { } v ? v.ToString("0.###", CultureInfo.InvariantCulture) : "?";
+}

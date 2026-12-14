@@ -4,7 +4,7 @@ A browser-based bench controller for GPIB test equipment. It runs on a Raspberry
 
 - **Bench:** every instrument on every adapter is found and identified automatically. Each gets a control card with a live display, and the cards can be reordered and saved as named layouts.
 - **Named instruments:** each instrument is known by a name you give it (the one on its front-panel label), recognised by its serial number where it reports one, and otherwise by model and GPIB address on any adapter until you confirm it.
-- **Several adapters:** Agilent 82357B (linux-gpib) and AR488 (Arduino) adapters side by side, each its own bus, added and removed from the browser.
+- **Several adapters:** Agilent 82357B (linux-gpib), AR488 (Arduino) and Prologix GPIB-ETHERNET adapters side by side, each its own bus, added and removed from the browser.
 - **Live readings:** instruments push readings with service requests (SRQ), so several instruments can stream at once without tying up the bus.
 - **Graph:** readings from any instrument, kept on disk, with CSV and Excel export.
 - **Programmes:** automated tests (battery charge/discharge, voltage standard checks, meter-against-reference comparison) that run on the server and keep going with the browser closed.
@@ -30,6 +30,9 @@ A browser-based bench controller for GPIB test equipment. It runs on a Raspberry
 * **DC power supply** 
   * Sorensen
     * DLM 20-30
+* **DC electronic load**
+  * HP / Agilent / Keysight
+    * 6060B, 6063B (one driver: it reads which from `*IDN?` and uses that model's ratings)
 * **DC voltage/current standard**
 	* Krohn-Hite / EDC
 		* 522 
@@ -48,6 +51,8 @@ A browser-based bench controller for GPIB test equipment. It runs on a Raspberry
 
 Instruments are defined in code (`NetGpib.Core/Instruments/InstrumentRegistry.cs`). Adding one means writing a driver, a catalog entry and a bench card.
 
+**HP 6060B/6063B constant power.** These loads have CC, CR and CV but no constant-power mode, so the card adds **CP**: NetGpib runs the load in CC and, on every reading, sets the current to the power wanted divided by the measured voltage. It runs on the server (it carries on with the page closed, and keeps readback going) until another mode is chosen. It starts at 0 W, and the card shows only the active mode's settings. It's only as good as the readings are fast (a few a second), so the power drifts with the voltage between corrections. The current never goes above the CP max current, rises by at most half again per reading, and is set to 0 below 0.5 V.
+
 ## Layout
 
 - `NetGpib.Core`: GPIB buses (linux-gpib via P/Invoke, AR488 over USB serial), instrument drivers, bus discovery, streaming and programmes.
@@ -58,7 +63,8 @@ Instruments are defined in code (`NetGpib.Core/Instruments/InstrumentRegistry.cs
 - .NET 10
 - At least one GPIB adapter:
   - [linux-gpib](https://linux-gpib.sourceforge.io/) with `libgpib.so` installed and the adapter configured in `/etc/gpib.conf` (tested with an Agilent 82357B on a Raspberry Pi 5), and/or
-  - an [AR488](https://github.com/larrye11ison/AR488) on a USB serial port (tested on an Arduino Uno and a CH340 clone; see [AR488 firmware](#ar488-firmware)).
+  - an [AR488](https://github.com/larrye11ison/AR488) on a USB serial port (tested on an Arduino Uno and a CH340 clone; see [AR488 firmware](#ar488-firmware)), and/or
+  - a [Prologix GPIB-ETHERNET](https://prologix.biz) controller on the network (tested with firmware 01.06.06.00; see [Prologix GPIB-ETHERNET](#prologix-gpib-ethernet)).
 
 The app also starts without GPIB hardware (for example on a development PC); it only reports bus errors once something tries to use the bus.
 
@@ -68,6 +74,7 @@ Each GPIB adapter on the Pi drives its own bus. The **Adapters** page lists them
 
 - **Finding adapters** looks for AR488s on serial ports that no bus is using, and only on USB serial chips Arduino boards use. Opening an Arduino's port resets it, so ports in use are never touched. It also lists linux-gpib boards from `/etc/gpib.conf` that no bus uses. Buses already in use, live readings and running programmes aren't affected.
 - **An AR488 is best added with a name stored in it** (`++id name`, firmware 0.53 or later). The page can write one when adding the adapter. The bus then finds its adapter on whichever USB socket it's plugged into. This also tells identical boards apart: CH340 clones have no serial number, so two of them share one `/dev/serial/by-id` name. Without a name, the bus is tied to its USB socket (`/dev/serial/by-path/...`).
+- **A Prologix GPIB-ETHERNET is added by its host name or IP address** (Add a Prologix GPIB-ETHERNET). The app connects, checks that a Prologix answers and adds it as a bus. It isn't looked for on the network.
 - **Renaming a bus** keeps its number. For an AR488 the new name can also be stored in the adapter.
 - **Removing a bus** keeps its instruments' saved settings. The adapter gets the same bus number if it's added again.
 
@@ -78,9 +85,10 @@ The buses are kept in `gpib.json` next to `NetGpib.Web.dll`. The Adapters page w
   "Gpib": {
     "Buses": [
       { "Id": 0, "Name": "82357B", "Kind": "linux-gpib", "Board": 0 },
-      { "Id": 1, "Name": "UTAH", "Kind": "ar488", "IdName": "UTAH" }
+      { "Id": 1, "Name": "UTAH", "Kind": "ar488", "IdName": "UTAH" },
+      { "Id": 3, "Name": "PRLGX1", "Kind": "prologix", "Host": "prlgx1" }
     ],
-    "AdapterIds": { "linux-gpib:0": 0, "ar488:UTAH": 1 }
+    "AdapterIds": { "linux-gpib:0": 0, "ar488:UTAH": 1, "prologix:prlgx1:1234": 3 }
   }
 }
 ```
@@ -88,11 +96,19 @@ The buses are kept in `gpib.json` next to `NetGpib.Web.dll`. The Adapters page w
 - **Kinds:**
   - `linux-gpib`: a board from `/etc/gpib.conf`, so several 82357Bs are several boards.
   - `ar488`: an [AR488](https://github.com/larrye11ison/AR488), found by `IdName` or on a fixed `Port`. `Baud` defaults to 115200; the app also tries 500000 (see below). The app sets the adapter up itself: controller mode, `++auto 0`, LF + EOI at the end of every command, and EOT after EOI. It works with firmware 0.51 and 0.53.
+  - `prologix`: a Prologix GPIB-ETHERNET at `Host` (a host name or IP address), on `TcpPort` (default 1234).
 - **`AdapterIds`** remembers each adapter's bus number, even after its bus is removed.
 - **Addresses:** an instrument's address in the app is `Id × 100 + GPIB address`. GPIB 25 on bus 1 is `125`, as in `/instrument/125`. Bus 0 keeps plain 1–30, so data saved with one adapter still applies. Never renumber a bus once its instruments are saved anywhere.
-- **Buses run independently:** each has its own lock and SRQ handling. If an adapter is unplugged, only its bus goes offline, and it comes back when the adapter is plugged in again (unless linux-gpib's driver crashed, which needs a reboot). The AR488 can't interrupt the host, so its SRQ line is polled about every 15 ms while anything streams from it.
+- **Buses run independently:** each has its own lock and SRQ handling. If an adapter is unplugged, only its bus goes offline, and it comes back when the adapter is plugged in again (unless linux-gpib's driver crashed, which needs a reboot). The AR488 and the Prologix can't interrupt the host, so their SRQ line is polled about every 15 ms while anything streams from it.
 - **Unplugging an AR488** is safe at any time: a read that hangs on a vanished USB port is abandoned after a few seconds, and the adapter is found again (by name, on any socket) when it comes back.
 - **Labels** show the adapter model and name with the GPIB address, e.g. `AR488 · UTAH · GPIB 23` or `Agilent 82357B · GPIB 9`.
+
+### Prologix GPIB-ETHERNET
+
+- **Settings.** The app sets the controller up on every connection, as for the AR488: controller mode, `++auto 0`, LF + EOI at the end of every command, and EOT after EOI. It sends `++savecfg 0` first, so changing address and timeout doesn't wear out the controller's EEPROM. The settings saved in it aren't changed.
+- **One connection at a time.** A Prologix serves one TCP connection. While NetGpib has it, other programs (a terminal, NetFinder) usually can't connect; stop the app (or remove the bus) to use one. If one does get in, the controller drops NetGpib's connection, and NetGpib connects again the next time it uses the bus. A connection unused for 10 s is checked before use. A controller that's switched off or off the network shows as offline, and the bus comes back when it answers again.
+- **Finding instruments.** The Prologix has no `++fndl`, so a scan serial polls each address with a 50 ms timeout (about 2 s for all 30).
+- **Timeouts.** Its read timeout is at most 3 s. For instruments given longer timeouts, the app asks it to read again until the instrument's timeout has passed.
 
 ### AR488 firmware
 

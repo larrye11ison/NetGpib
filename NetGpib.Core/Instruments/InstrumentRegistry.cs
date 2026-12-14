@@ -30,6 +30,17 @@ public static class InstrumentRegistry
         },
         new InstrumentDefinition
         {
+            Key = "hp-6060b",
+            DisplayName = "HP 6060B/6063B DC Electronic Load",
+            SupportsIdn = true,
+            IdnMatch = Hp6060B.MatchesIdn,
+            DisplayNameForIdn = idn => LoadLimits.FromIdn(idn) is { } load ? $"HP {load.Model} DC Electronic Load" : null,
+            CreateDriver = (transport, pad) => new Hp6060B(transport, pad),
+            DriverType = typeof(Hp6060B),
+            Catalog = InstrumentCatalogs.ForHp6060B,
+        },
+        new InstrumentDefinition
+        {
             Key = "keithley-2420",
             DisplayName = "Keithley 2420 SourceMeter",
             SupportsIdn = true,
